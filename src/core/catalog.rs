@@ -187,6 +187,27 @@ static THREE_PIN_TRIANGLE: [PinGeometry; 3] = [
     },
 ];
 
+static THREE_PIN_INLINE: [PinGeometry; 3] = [
+    PinGeometry {
+        id: PIN_1,
+        name: "1",
+        local_pos: GridPos::new(0, 0),
+        exit_dir: CardinalDir::South,
+    },
+    PinGeometry {
+        id: PIN_2,
+        name: "2",
+        local_pos: GridPos::new(1, 0),
+        exit_dir: CardinalDir::South,
+    },
+    PinGeometry {
+        id: PIN_3,
+        name: "3",
+        local_pos: GridPos::new(2, 0),
+        exit_dir: CardinalDir::South,
+    },
+];
+
 static THREE_PIN_INLINE_7805: [PinGeometry; 3] = [
     PinGeometry {
         id: PIN_1,
@@ -2921,9 +2942,9 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
         category: ComponentCategory::Semiconductors,
         description: "TO-92 NPN bipolar junction transistor.",
         footprint: PhysicalFootprint {
-            size: GridSize::new(3, 3),
+            size: GridSize::new(3, 1),
             body_height_px: 13,
-            pins: &THREE_PIN_TRIANGLE,
+            pins: &THREE_PIN_INLINE,
         },
         electrical: ElectricalSpec {
             model: ElectricalModelKind::Bjt { is_npn: true },
@@ -2961,9 +2982,9 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
         category: ComponentCategory::Semiconductors,
         description: "TO-92 PNP bipolar junction transistor.",
         footprint: PhysicalFootprint {
-            size: GridSize::new(3, 3),
+            size: GridSize::new(3, 1),
             body_height_px: 13,
-            pins: &THREE_PIN_TRIANGLE,
+            pins: &THREE_PIN_INLINE,
         },
         electrical: ElectricalSpec {
             model: ElectricalModelKind::Bjt { is_npn: false },
@@ -3001,9 +3022,9 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
         category: ComponentCategory::Semiconductors,
         description: "Enhancement-mode N-channel power MOSFET.",
         footprint: PhysicalFootprint {
-            size: GridSize::new(3, 3),
+            size: GridSize::new(3, 1),
             body_height_px: 20,
-            pins: &THREE_PIN_TRIANGLE,
+            pins: &THREE_PIN_INLINE,
         },
         electrical: ElectricalSpec {
             model: ElectricalModelKind::Mosfet { is_n_channel: true },

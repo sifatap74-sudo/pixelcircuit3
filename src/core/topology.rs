@@ -2,13 +2,73 @@ use std::collections::HashMap;
 
 use crate::core::breadboard::{BreadboardId, BreadboardInstance, BreadboardKind, HoleId};
 use crate::core::catalog::ComponentCatalog;
-use crate::core::coord::{GridPos, Rotation};
+use crate::core::coord::{GridPos, GridRect, Rotation};
 use crate::core::datasheet::DEFAULT_AMBIENT_TEMP_C;
 use crate::core::electrical::{clamp_size_scale, validate_param_value, ElectricalModelKind};
-use crate::core::geometry::PinId;
+use crate::core::geometry::{GridBoundsF, PinId, ResolvedFootprint, WorldPin};
 use crate::core::variants::{
-    nearest_variant_index_for_scale, resolve_variant, variants_for_def,
+    nearest_variant_index_for_scale, resolve_component_footprint, resolve_variant, variants_for_def,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementIssue {
+    LockedTarget,
+    BreadboardInvalidHole {
+        board: String,
+        pos: GridPos,
+    },
+    HoleOccupied {
+        board: String,
+        hole: String,
+        other: String,
+    },
+    DipShortedStrip {
+        board: String,
+        hole_a: String,
+        hole_b: String,
+    },
+    ComponentBodyOverlap {
+        other: String,
+    },
+}
+
+impl PlacementIssue {
+    pub fn message(&self) -> String {
+        match self {
+            Self::LockedTarget => "Locked component or breadboard cannot be moved or modified".to_string(),
+            Self::BreadboardInvalidHole { board, pos } => format!(
+                "{board}: pin at ({}, {}) does not align with a valid breadboard hole",
+                pos.x, pos.y
+            ),
+            Self::HoleOccupied { board, hole, other } => {
+                format!("{board} hole {hole} is already occupied by {other}")
+            }
+            Self::DipShortedStrip {
+                board,
+                hole_a,
+                hole_b,
+            } => format!(
+                "{board}: pins shorted in same strip ({hole_a} & {hole_b}); straddle trench or rotate"
+            ),
+            Self::ComponentBodyOverlap { other } => {
+                format!("Physical body collides with {other}")
+            }
+        }
+    }
+}
+
+pub fn resolve_component_footprint_for(
+    comp: &ComponentInstance,
+    catalog: &ComponentCatalog,
+) -> Option<ResolvedFootprint> {
+    let def = catalog.by_id(comp.def_id)?;
+    Some(resolve_component_footprint(
+        comp.def_id,
+        def.footprint,
+        comp.variant_index,
+        comp.size_scale,
+    ))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ComponentId(pub u32);
@@ -497,6 +557,45 @@ impl TopologyStore {
         }
     }
 
+    pub fn component_resolved_footprint(
+        &self,
+        comp_id: ComponentId,
+        catalog: &ComponentCatalog,
+    ) -> Option<ResolvedFootprint> {
+        let comp = self.component(comp_id)?;
+        resolve_component_footprint_for(comp, catalog)
+    }
+
+    pub fn component_world_pins(
+        &self,
+        comp_id: ComponentId,
+        catalog: &ComponentCatalog,
+    ) -> Option<Vec<WorldPin>> {
+        let comp = self.component(comp_id)?;
+        let resolved = resolve_component_footprint_for(comp, catalog)?;
+        Some(resolved.world_pins(comp.origin, comp.rotation))
+    }
+
+    pub fn component_world_bounds(
+        &self,
+        comp_id: ComponentId,
+        catalog: &ComponentCatalog,
+    ) -> Option<GridRect> {
+        let comp = self.component(comp_id)?;
+        let resolved = resolve_component_footprint_for(comp, catalog)?;
+        Some(resolved.world_pin_bounds(comp.origin, comp.rotation))
+    }
+
+    pub fn component_body_bounds_f(
+        &self,
+        comp_id: ComponentId,
+        catalog: &ComponentCatalog,
+    ) -> Option<GridBoundsF> {
+        let comp = self.component(comp_id)?;
+        let resolved = resolve_component_footprint_for(comp, catalog)?;
+        Some(resolved.world_body_bounds_f(comp.origin, comp.rotation))
+    }
+
     pub fn component_host_breadboard(
         &self,
         comp_id: ComponentId,
@@ -510,29 +609,384 @@ impl TopologyStore {
         ) {
             return None;
         }
+        let resolved = resolve_component_footprint(
+            comp.def_id,
+            def.footprint,
+            comp.variant_index,
+            comp.size_scale,
+        );
         // First priority: any component pin seated in a breadboard hole
-        for pin in def.footprint.pins {
-            if let Some(wpos) = def.footprint.world_pin_pos_scaled(
-                comp.origin,
-                comp.rotation,
-                comp.size_scale,
-                pin.id,
-            ) {
-                if let Some(href) = self.find_breadboard_hole_at(wpos) {
-                    return Some(href.board);
-                }
+        for wpin in resolved.world_pins(comp.origin, comp.rotation) {
+            if let Some(href) = self.find_breadboard_hole_at(wpin.pos) {
+                return Some(href.board);
             }
         }
-        // Fallback: footprint bounds overlapping a breadboard
-        let comp_bounds =
-            def.footprint
-                .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
+        // Fallback: physical footprint bounds overlapping a breadboard
+        let body_bounds = resolved.world_total_bounds_f(comp.origin, comp.rotation);
         for bb in self.breadboards.iter().rev() {
-            if bb.world_bounds().overlaps(comp_bounds) {
+            let bb_bounds = GridBoundsF::from_grid_rect(bb.world_bounds(), 0.25);
+            if bb_bounds.overlaps_with_margin(body_bounds, 0.0) {
                 return Some(bb.id);
             }
         }
         None
+    }
+
+    pub fn validate_component_placement(
+        &self,
+        def_id: &str,
+        origin: GridPos,
+        rotation: Rotation,
+        variant_index: Option<usize>,
+        size_scale: f32,
+        ignore_comp: Option<ComponentId>,
+        catalog: &ComponentCatalog,
+    ) -> Result<(), PlacementIssue> {
+        let ignore_slice = ignore_comp.into_iter().collect::<Vec<_>>();
+        self.validate_component_placement_ignoring(
+            def_id,
+            origin,
+            rotation,
+            variant_index,
+            size_scale,
+            &ignore_slice,
+            catalog,
+        )
+    }
+
+    pub fn validate_component_placement_ignoring(
+        &self,
+        def_id: &str,
+        origin: GridPos,
+        rotation: Rotation,
+        variant_index: Option<usize>,
+        size_scale: f32,
+        ignore_ids: &[ComponentId],
+        catalog: &ComponentCatalog,
+    ) -> Result<(), PlacementIssue> {
+        let Some(def) = catalog.by_id(def_id) else {
+            return Ok(());
+        };
+        if matches!(
+            def.electrical.model,
+            ElectricalModelKind::BreadboardPlaceholder | ElectricalModelKind::BenchPowerSupply
+        ) {
+            return Ok(());
+        }
+
+        let resolved = resolve_component_footprint(def_id, def.footprint, variant_index, size_scale);
+        let world_pins = resolved.world_pins(origin, rotation);
+
+        // 1. Breadboard hole alignment, occupancy & strip-shorting rules
+        let mut inserted_pins: Vec<(BreadboardId, String, u16, String)> = Vec::new();
+        for wpin in &world_pins {
+            for bb in self.breadboards.iter().rev() {
+                if bb.world_bounds().contains(wpin.pos) {
+                    let Some(hole) = bb.hole_at_world_pos(wpin.pos) else {
+                        return Err(PlacementIssue::BreadboardInvalidHole {
+                            board: bb.designator.clone(),
+                            pos: wpin.pos,
+                        });
+                    };
+                    inserted_pins.push((
+                        bb.id,
+                        bb.designator.clone(),
+                        hole.internal_net_group,
+                        hole.label.clone(),
+                    ));
+                    break;
+                }
+            }
+        }
+
+        if !inserted_pins.is_empty() {
+            // Check occupied holes against all existing non-ignored components
+            for other in &self.components {
+                if ignore_ids.contains(&other.id) {
+                    continue;
+                }
+                let Some(o_def) = catalog.by_id(other.def_id) else {
+                    continue;
+                };
+                if matches!(
+                    o_def.electrical.model,
+                    ElectricalModelKind::BreadboardPlaceholder
+                        | ElectricalModelKind::BenchPowerSupply
+                ) {
+                    continue;
+                }
+                let o_res = resolve_component_footprint(
+                    other.def_id,
+                    o_def.footprint,
+                    other.variant_index,
+                    other.size_scale,
+                );
+                for op in o_res.world_pins(other.origin, other.rotation) {
+                    for wpin in &world_pins {
+                        if op.pos == wpin.pos {
+                            if let Some(href) = self.find_breadboard_hole_at(wpin.pos) {
+                                let board_name = self
+                                    .breadboard(href.board)
+                                    .map(|b| b.designator.clone())
+                                    .unwrap_or_else(|| "BB".to_string());
+                                let hole_label = self
+                                    .breadboard(href.board)
+                                    .and_then(|b| b.hole(href.hole))
+                                    .map(|h| h.label.clone())
+                                    .unwrap_or_default();
+                                return Err(PlacementIssue::HoleOccupied {
+                                    board: board_name,
+                                    hole: hole_label,
+                                    other: other.designator.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // DIP ICs and inline 3/5-pin devices cannot short multiple pins into one 5-hole strip
+            let enforce_strip_isolation = matches!(
+                def_id,
+                "ic_555"
+                    | "mcu_8pin"
+                    | "dip_switch_4"
+                    | "bjt_npn"
+                    | "bjt_pnp"
+                    | "mosfet_n"
+                    | "reg_7805"
+                    | "reg_lm317"
+                    | "reg_ams1117_33"
+                    | "reg_lm2596_adj"
+            );
+            if enforce_strip_isolation {
+                for i in 0..inserted_pins.len() {
+                    for j in (i + 1)..inserted_pins.len() {
+                        if inserted_pins[i].0 == inserted_pins[j].0
+                            && inserted_pins[i].2 == inserted_pins[j].2
+                        {
+                            return Err(PlacementIssue::DipShortedStrip {
+                                board: inserted_pins[i].1.clone(),
+                                hole_a: inserted_pins[i].3.clone(),
+                                hole_b: inserted_pins[j].3.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 3D Physical body collision (respecting radial lead elevation clearance)
+        if def_id != "ground" {
+            let bounds_a = resolved.world_body_bounds_f(origin, rotation);
+            let z_a0 = resolved.dimensions_mm.lead_clearance_mm;
+            let z_a1 = z_a0 + resolved.dimensions_mm.body_height_mm.max(0.5);
+            for other in &self.components {
+                if ignore_ids.contains(&other.id) {
+                    continue;
+                }
+                if matches!(
+                    other.def_id,
+                    "bench_power_supply" | "ground"
+                ) || BreadboardKind::from_def_id(other.def_id).is_some()
+                {
+                    continue;
+                }
+                let Some(o_res) = resolve_component_footprint_for(other, catalog) else {
+                    continue;
+                };
+                let bounds_b = o_res.world_body_bounds_f(other.origin, other.rotation);
+                if bounds_a.overlaps_with_margin(bounds_b, 0.14) {
+                    let z_b0 = o_res.dimensions_mm.lead_clearance_mm;
+                    let z_b1 = z_b0 + o_res.dimensions_mm.body_height_mm.max(0.5);
+                    if (z_a0 + 0.25) < z_b1 && (z_b0 + 0.25) < z_a1 {
+                        return Err(PlacementIssue::ComponentBodyOverlap {
+                            other: other.designator.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn snap_placement_origin(
+        &self,
+        def_id: &str,
+        raw_origin: GridPos,
+        rotation: Rotation,
+        variant_index: Option<usize>,
+        size_scale: f32,
+        catalog: &ComponentCatalog,
+    ) -> GridPos {
+        if BreadboardKind::from_def_id(def_id).is_some() || def_id == "bench_power_supply" {
+            return raw_origin;
+        }
+        if self
+            .validate_component_placement(
+                def_id,
+                raw_origin,
+                rotation,
+                variant_index,
+                size_scale,
+                None,
+                catalog,
+            )
+            .is_ok()
+        {
+            return raw_origin;
+        }
+
+        let is_dip = matches!(def_id, "ic_555" | "mcu_8pin" | "dip_switch_4");
+        let max_d: i32 = if is_dip { 2 } else { 1 };
+        let mut best: Option<(i32, GridPos)> = None;
+        for dy in -max_d..=max_d {
+            for dx in -max_d..=max_d {
+                let d = dx.abs() + dy.abs();
+                if d == 0 || d > max_d {
+                    continue;
+                }
+                let cand = raw_origin.offset(dx, dy);
+                if self
+                    .validate_component_placement(
+                        def_id,
+                        cand,
+                        rotation,
+                        variant_index,
+                        size_scale,
+                        None,
+                        catalog,
+                    )
+                    .is_ok()
+                {
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, cand));
+                    }
+                }
+            }
+        }
+        best.map(|(_, pos)| pos).unwrap_or(raw_origin)
+    }
+
+    pub fn try_move_component(
+        &mut self,
+        id: ComponentId,
+        new_origin: GridPos,
+        catalog: &ComponentCatalog,
+    ) -> Result<bool, PlacementIssue> {
+        let Some(comp) = self.component(id).cloned() else {
+            return Ok(false);
+        };
+        if comp.locked {
+            return Err(PlacementIssue::LockedTarget);
+        }
+        if comp.origin == new_origin {
+            return Ok(true);
+        }
+        self.validate_component_placement(
+            comp.def_id,
+            new_origin,
+            comp.rotation,
+            comp.variant_index,
+            comp.size_scale,
+            Some(id),
+            catalog,
+        )?;
+        Ok(self.move_component(id, new_origin))
+    }
+
+    pub fn try_rotate_component(
+        &mut self,
+        id: ComponentId,
+        rotation: Rotation,
+        catalog: &ComponentCatalog,
+    ) -> Result<bool, PlacementIssue> {
+        let Some(comp) = self.component(id).cloned() else {
+            return Ok(false);
+        };
+        if comp.locked {
+            return Err(PlacementIssue::LockedTarget);
+        }
+        if comp.rotation == rotation {
+            return Ok(true);
+        }
+        self.validate_component_placement(
+            comp.def_id,
+            comp.origin,
+            rotation,
+            comp.variant_index,
+            comp.size_scale,
+            Some(id),
+            catalog,
+        )?;
+        Ok(self.rotate_component(id, rotation))
+    }
+
+    pub fn try_set_component_variant(
+        &mut self,
+        id: ComponentId,
+        variant_idx: usize,
+        catalog: &ComponentCatalog,
+    ) -> Result<bool, PlacementIssue> {
+        let Some(comp) = self.component(id).cloned() else {
+            return Ok(false);
+        };
+        if comp.locked {
+            return Err(PlacementIssue::LockedTarget);
+        }
+        let variants = variants_for_def(comp.def_id);
+        if variants.is_empty() {
+            return Ok(false);
+        }
+        let target_idx = variant_idx.min(variants.len() - 1);
+        let Some(def) = catalog.by_id(comp.def_id) else {
+            return Ok(false);
+        };
+        let target_scale = clamp_size_scale(
+            def.electrical.model,
+            def.footprint.pins.len(),
+            variants[target_idx].size_scale,
+        );
+        self.validate_component_placement(
+            comp.def_id,
+            comp.origin,
+            comp.rotation,
+            Some(target_idx),
+            target_scale,
+            Some(id),
+            catalog,
+        )?;
+        Ok(self.set_component_variant(id, target_idx, catalog))
+    }
+
+    pub fn try_set_component_size_scale(
+        &mut self,
+        id: ComponentId,
+        scale: f32,
+        catalog: &ComponentCatalog,
+    ) -> Result<bool, PlacementIssue> {
+        let Some(comp) = self.component(id).cloned() else {
+            return Ok(false);
+        };
+        if comp.locked {
+            return Err(PlacementIssue::LockedTarget);
+        }
+        let Some(def) = catalog.by_id(comp.def_id) else {
+            return Ok(false);
+        };
+        let clamped = clamp_size_scale(def.electrical.model, def.footprint.pins.len(), scale);
+        let nearest_vi = nearest_variant_index_for_scale(comp.def_id, clamped);
+        self.validate_component_placement(
+            comp.def_id,
+            comp.origin,
+            comp.rotation,
+            nearest_vi,
+            clamped,
+            Some(id),
+            catalog,
+        )?;
+        Ok(self.set_component_size_scale(id, scale, catalog))
     }
 
     pub fn set_component_locked(
@@ -994,12 +1448,13 @@ impl TopologyStore {
     ) -> Option<GridPos> {
         let comp = self.component(term.component)?;
         let def = catalog.by_id(comp.def_id)?;
-        def.footprint.world_pin_pos_scaled(
-            comp.origin,
-            comp.rotation,
+        let resolved = resolve_component_footprint(
+            comp.def_id,
+            def.footprint,
+            comp.variant_index,
             comp.size_scale,
-            term.pin,
-        )
+        );
+        resolved.world_pin_pos(comp.origin, comp.rotation, term.pin)
     }
 
     pub fn endpoint_world_pos(
@@ -1031,17 +1486,10 @@ impl TopologyStore {
         catalog: &ComponentCatalog,
     ) -> Option<TerminalRef> {
         for comp in self.components.iter().rev() {
-            if let Some(def) = catalog.by_id(comp.def_id) {
-                for pin in def.footprint.pins {
-                    if let Some(p) = def.footprint.world_pin_pos_scaled(
-                        comp.origin,
-                        comp.rotation,
-                        comp.size_scale,
-                        pin.id,
-                    ) {
-                        if p == pos {
-                            return Some(TerminalRef::new(comp.id, pin.id));
-                        }
+            if let Some(resolved) = resolve_component_footprint_for(comp, catalog) {
+                for wpin in resolved.world_pins(comp.origin, comp.rotation) {
+                    if wpin.pos == pos {
+                        return Some(TerminalRef::new(comp.id, wpin.id));
                     }
                 }
             }

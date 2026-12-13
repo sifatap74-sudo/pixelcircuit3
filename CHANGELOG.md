@@ -20,6 +20,27 @@ Record every substantive change under `[Unreleased]` (or a new version heading w
 
 ---
 
+## [Unreleased] — 2026-12-13 (Update 3: Physical Dimensions & Breadboard Footprints)
+
+### Added / Changed / Fixed
+- **Metric Dimensions, Motor Shafts & Resolved Footprints (`src/core/geometry.rs`, `src/core/variants.rs`, `src/core/catalog.rs`)**:
+  - Added `GRID_PITCH_MM = 2.54`, `ShaftDimensionsMm`, `PhysicalDimensionsMm` (with `lead_clearance_mm` and `shaft`), `GridBoundsF`, `rotate_local_f32`, and `ResolvedFootprint`.
+  - Populated manufacturer-backed millimeter package dimensions across all 18 variant tables and fixed-package parts (`fixed_dimensions_mm`), separating body bounds, electrical terminal hole counts, breadboard spans, and motor shaft dimensions (`MTR-MICRO` `2`-hole `2.54mm` vs `MTR-130` `5.08mm` vs `MTR-775` `15.24mm`).
+  - Switched `bjt_npn`, `bjt_pnp`, and `mosfet_n` from 3x3 `THREE_PIN_TRIANGLE` to `THREE_PIN_INLINE` (`(0,0),(1,0),(2,0)`), resolved `MOSFET_N_VARIANTS` scale collision (`1.0`/`1.5`/`2.0` + `5.08mm` pitch for `TO-247`), fixed `XFMR-5-1-5VA` scale (`0.75`), unified DO-41 diodes on `7.62mm` (3-hole span), separated `R-5W` (`span 10`) vs `R-10W` (`span 20`), and locked `motion_optical` / `motion_pir` 3-pin header pitch at `2.54mm` while scaling PCB body envelopes.
+- **Breadboard Snapping, Collision & Transform Guardrails (`src/core/topology.rs`, `src/core/netlist.rs`, `src/sim/optics.rs`, `src/main.rs`)**:
+  - Added `PlacementIssue`, `validate_component_placement`, `snap_placement_origin`, and checked mutators (`try_move_component`, `try_rotate_component`, `try_set_component_variant`, `try_set_component_size_scale`) blocking invalid breadboard trench/plastic holes, occupied holes, shorted inline/DIP 5-hole strips, and 3D solid body collisions while permitting elevated radial leads (`lead_clearance_mm`) over low-profile axial parts.
+  - Updated netlist extraction, optical body bounds/ray occlusion, workspace drop revert, and slider/rotate guards to use resolved footprints without altering electrical simulation physics.
+- **Metric Sprite Projection, Selection Outlines & UI Readouts (`src/render/sprites.rs`, `src/render/workspace_view.rs`, `src/ui/inspector_panel.rs`, `src/ui/library_panel.rs`)**:
+  - Replaced uniform sprite distortion scaling (`set_component_scale`) with dynamic isometric metric canvases (`allocate_iso_canvas_for_bounds`) so body length, diameter/width, height, pins, and motor shafts match `ResolvedFootprint`.
+  - Added continuous selection outlines, live red invalid drag/ghost placement indicators, `Physical` inspector `mm`/pitch/hole readouts, and resolved library package dimensions.
+- **Tests (`tests/footprint_validation_tests.rs`)**:
+  - Added 5 integration tests covering catalog/variant footprint uniqueness, motor terminal/body/shaft decoupling, family datasheet spans, DIP/inline/occupied/3D-elevation collision validation, snapping, transform blocking, and `.pxc` persistence without altering electrical DC output.
+
+### Verification
+- `cargo test --all-targets` (`106/106` passed: `9` unit tests in `src/main.rs` + `97` integration tests across `21` suites in `tests/`), `cargo build --bin pixelcircuit` (`0` warnings).
+
+---
+
 ## [Unreleased] — 2026-12-12 (Fix 1: Potentiometer Wiper Percentage Bug)
 
 ### Fixed

@@ -4,7 +4,7 @@ use crate::core::catalog::ComponentCatalog;
 use crate::core::coord::Rotation;
 use crate::core::electrical::{ElectricalModelKind, TransducerKind};
 use crate::core::topology::{ComponentId, ComponentInstance, TopologyStore};
-use crate::core::variants::resolve_variant;
+use crate::core::variants::{resolve_component_footprint, resolve_variant};
 
 /// 1 breadboard grid pitch = 2.54 mm = 0.00254 m
 pub const GRID_PITCH_METERS: f64 = 0.00254;
@@ -55,13 +55,16 @@ pub fn component_world_center(
     let Some(def) = catalog.by_id(comp.def_id) else {
         return (comp.origin.x as f64, comp.origin.y as f64);
     };
-    let bounds = def
-        .footprint
-        .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
-    (
-        0.5 * (bounds.min_x + bounds.max_x) as f64,
-        0.5 * (bounds.min_y + bounds.max_y) as f64,
-    )
+    let resolved = resolve_component_footprint(
+        comp.def_id,
+        def.footprint,
+        comp.variant_index,
+        comp.size_scale,
+    );
+    let (cx, cy) = resolved
+        .world_body_bounds_f(comp.origin, comp.rotation)
+        .center();
+    (cx as f64, cy as f64)
 }
 
 fn is_opaque_obstacle(def_id: &str, body_height_px: u16) -> bool {
@@ -135,16 +138,20 @@ fn has_line_of_sight(
         let Some(def) = catalog.by_id(obs.def_id) else {
             continue;
         };
-        if !is_opaque_obstacle(obs.def_id, def.footprint.body_height_px) {
+        let resolved = resolve_component_footprint(
+            obs.def_id,
+            def.footprint,
+            obs.variant_index,
+            obs.size_scale,
+        );
+        if !is_opaque_obstacle(obs.def_id, resolved.body_height_px) {
             continue;
         }
-        let b = def
-            .footprint
-            .world_bounds_scaled(obs.origin, obs.rotation, obs.size_scale);
-        let min_x = b.min_x as f64 - 0.35;
-        let max_x = b.max_x as f64 + 0.35;
-        let min_y = b.min_y as f64 - 0.35;
-        let max_y = b.max_y as f64 + 0.35;
+        let b = resolved.world_body_bounds_f(obs.origin, obs.rotation);
+        let min_x = b.min_x as f64;
+        let max_x = b.max_x as f64;
+        let min_y = b.min_y as f64;
+        let max_y = b.max_y as f64;
         if segment_intersects_aabb(x0, y0, x1, y1, min_x, min_y, max_x, max_y) {
             return false;
         }

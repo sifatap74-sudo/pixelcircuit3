@@ -1,6 +1,6 @@
 # PixelCircuit — Development Roadmap
 
-> Audited directly against `src/` and all 19 test suites in `tests/` (95 total tests: 89 integration + 6 unit). Note: `README.md` is stale and does not reflect several completed milestones below.
+> Audited directly against `src/` and all 21 test suites in `tests/` (106 total tests: 97 integration + 9 unit). Note: `README.md` is stale and does not reflect several completed milestones below.
 
 ---
 
@@ -10,6 +10,8 @@
 - **Interactive Isometric Circuit Canvas & Breadboards** (`src/render/`, `src/core/breadboard.rs`, `tests/breadboard_tests.rs`, `tests/geometry_tests.rs`):
   - Pan/zoom isometric camera, 400-pt & 830-pt breadboards with 5-hole terminal strips, center trench isolation, and continuous/split power rails.
   - Multi-select, marquee box selection, drag-move, 90° rotation, lock/unlock, component `size_scale`, undo/redo (`CommandHistory`), copy/paste/duplicate.
+- **Metric Physical Dimensions, Footprints & Placement Validation** (`src/core/{geometry,variants,topology}.rs`, `src/render/{sprites,workspace_view}.rs`, `tests/footprint_validation_tests.rs`):
+  - Variant-resolved millimeter bodies, mechanical motor shafts, inline BJT/MOSFET footprints, DO-41/DO-201/DO-35 span rules, `2.54 mm` grid terminal alignment, breadboard trench/strip/occupancy blocking, 3D elevation-aware collision checks, snapping, red ghost/drag conflict feedback, and proportional metric isometric sprites.
 - **Wire Routing & Netlist Compiler** (`src/core/topology.rs`, `src/core/netlist.rs`, `tests/connectivity_tests.rs`):
   - Multi-segment wire routing with 7 insulation colors, automatic breadboard hole lead insertion, auto-splitting wires at junctions, and degree-2 wire healing on delete.
 - **Datasheet & Plain-Language Explanation System** (`src/core/datasheet.rs`, `src/core/explanations.rs`, `src/ui/explanation_window.rs`, `tests/fidelity_foundation_tests.rs`):
@@ -33,15 +35,6 @@
   - TI `LM2596T-ADJ` (`reg_lm2596_adj`) averaged CCM/DCM buck converter modeling 150 kHz switching, external inductor/diode/capacitor/feedback network detection, ON/OFF pin, current limit, thermal shutdown, efficiency, and estimated output ripple (`tests/buck_lm2596_tests.rs`).
 - **Brushed DC Motor Behavioral Model** (`src/core/catalog.rs`, `src/sim/dc.rs`, `tests/dc_motor_tests.rs`):
   - Armature resistance + speed-proportional back-EMF + thermal winding heating and animated shaft rotation.
-
-- **Component Variant Library & Expanded Breadboards** (`src/core/variants.rs`, `src/core/breadboard.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`):
-  - Package/value variants for resistors, LEDs, capacitors, inductors, diodes, BJTs, MOSFETs, switches, motors, transformers, and motion/optical sensors syncing real datasheet ratings, footprints, and persisted `variant_idx`.
-  - 11 breadboard geometries (`170` to `3220` tie-points) with trench isolation and split/continuous power rails.
-- **Procedural 3D-Shaded Hardware Sprites & Interactive Workbench Controls** (`src/render/sprites.rs`, `src/ui/controls.rs`, `src/main.rs`):
-  - Physical cylinder/dome/toroid shaders across the catalog, rotating live potentiometer wiper shaft, floating terminal-first hover & tooltips, overlapping component picker menu, inspector continuous sliders, live momentary pushbutton, and mouse-wheel/arrow potentiometer adjustment.
-- **Coupled Transformers, Optical Ray Field & Motion Sensors** (`src/sim/optics.rs`, `src/sim/dc.rs`, `src/sim/transient.rs`, `tests/optics_motion_transformer_tests.rs`):
-  - Galvanically isolated step-down, 1:1 isolation, and step-up `Transformer` model with winding resistance, magnetizing saturation (`I_m`), DC collapse, and VA overload protection.
-  - 2D ray-occluded illuminance coupling from LEDs to `ldr_sensor` and differential physics for `motion_optical` (`FC-51`) vs `motion_pir` (`HC-SR501`).
 
 - **Component Variant Library & Expanded Breadboards** (`src/core/variants.rs`, `src/core/breadboard.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`):
   - Package/value variants for resistors, LEDs, capacitors, inductors, diodes, BJTs, MOSFETs, switches, motors, transformers, and motion/optical sensors syncing real datasheet ratings, footprints, and persisted `variant_idx`.

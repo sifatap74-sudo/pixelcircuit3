@@ -7,6 +7,7 @@ use crate::core::geometry::PinId;
 use crate::core::topology::{
     BreadboardHoleRef, Endpoint, JunctionId, TerminalRef, TopologyStore,
 };
+use crate::core::variants::resolve_component_footprint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NetId(pub u32);
@@ -157,25 +158,24 @@ pub fn compile_netlist(topology: &TopologyStore, catalog: &ComponentCatalog) -> 
         if let Some(def) = catalog.by_id(comp.def_id) {
             let is_ground_comp = matches!(def.electrical.model, ElectricalModelKind::GroundRef);
             let is_bench_psu = matches!(def.electrical.model, ElectricalModelKind::BenchPowerSupply);
-            for pin in def.footprint.pins {
-                let term = TerminalRef::new(comp.id, pin.id);
+            let resolved = resolve_component_footprint(
+                comp.def_id,
+                def.footprint,
+                comp.variant_index,
+                comp.size_scale,
+            );
+            for wpin in resolved.world_pins(comp.origin, comp.rotation) {
+                let term = TerminalRef::new(comp.id, wpin.id);
                 let ep = Endpoint::Terminal(term);
                 let idx = idx_to_ep.len();
                 idx_to_ep.push(ep);
                 ep_to_idx.insert(ep, idx);
                 if is_ground_comp {
                     ground_endpoints.push(ep);
-                } else if is_bench_psu && pin.id.0 == 1 {
+                } else if is_bench_psu && wpin.id.0 == 1 {
                     bench_neg_endpoints.push(ep);
                 }
-                if let Some(wpos) = def.footprint.world_pin_pos_scaled(
-                    comp.origin,
-                    comp.rotation,
-                    comp.size_scale,
-                    pin.id,
-                ) {
-                    term_world_positions.push((term, wpos));
-                }
+                term_world_positions.push((term, wpin.pos));
             }
         }
     }

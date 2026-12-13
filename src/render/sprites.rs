@@ -4,7 +4,10 @@ use pixelcircuit::core::breadboard::{BreadboardKind, BreadboardLayout, RailPolar
 use pixelcircuit::core::catalog::ComponentDef;
 use pixelcircuit::core::coord::{GridPos, GridSize, Rotation};
 use pixelcircuit::core::electrical::{ElectricalModelKind, GateKind, TransducerKind};
-use pixelcircuit::core::geometry::PinId;
+use pixelcircuit::core::geometry::{GridBoundsF, PinId, GRID_PITCH_MM};
+use pixelcircuit::core::variants::{
+    default_variant_index, resolve_component_footprint, resolve_variant, resolve_variant_index,
+};
 use pixelcircuit::sim::dc::ComponentDcReading;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::rect::Rect;
@@ -21,6 +24,7 @@ const SPRITE_HALF_H: i32 = 10;
 pub struct SpriteKey {
     pub def_id: &'static str,
     pub rotation: Rotation,
+    pub pkg_idx: u8,
     pub variant: u32,
     pub scale_q: u16,
     pub fault_state: u8,
@@ -60,6 +64,7 @@ impl<'tex> SpriteCache<'tex> {
         let key = SpriteKey {
             def_id: kind.def_id(),
             rotation,
+            pkg_idx: 0,
             variant: 0,
             scale_q: 100,
             fault_state: 0,
@@ -82,6 +87,7 @@ impl<'tex> SpriteCache<'tex> {
         def: &ComponentDef,
         origin: GridPos,
         rotation: Rotation,
+        variant_index: Option<usize>,
         size_scale: f32,
         variant: u32,
         fault_state: u8,
@@ -90,9 +96,11 @@ impl<'tex> SpriteCache<'tex> {
         alpha: u8,
     ) -> Result<(), String> {
         let scale_q = ((size_scale * 100.0).round() as i32).clamp(25, 300) as u16;
+        let pkg_idx = resolve_variant_index(def.id, variant_index, size_scale).unwrap_or(0) as u8;
         let key = SpriteKey {
             def_id: def.id,
             rotation,
+            pkg_idx,
             variant,
             scale_q,
             fault_state,
@@ -104,6 +112,7 @@ impl<'tex> SpriteCache<'tex> {
                     self.creator,
                     def,
                     rotation,
+                    variant_index,
                     size_scale,
                     variant,
                     fault_state,
@@ -122,9 +131,11 @@ impl<'tex> SpriteCache<'tex> {
         def: &ComponentDef,
         dst_rect: Rect,
     ) -> Result<(), String> {
+        let def_vi = default_variant_index(def.id);
         let key = SpriteKey {
             def_id: def.id,
             rotation: Rotation::Deg0,
+            pkg_idx: def_vi.unwrap_or(0) as u8,
             variant: match def.electrical.model {
                 ElectricalModelKind::Resistor => encode_resistor_bands(330.0),
                 ElectricalModelKind::Led(_) => 3,
@@ -146,6 +157,7 @@ impl<'tex> SpriteCache<'tex> {
                         self.creator,
                         def,
                         Rotation::Deg0,
+                        def_vi,
                         1.0,
                         icon_variant,
                         0,
@@ -410,16 +422,6 @@ impl PixelBuffer {
             iso_sz: 1.0,
             data: vec![0; w * h * 4],
         }
-    }
-
-    fn set_component_scale(&mut self, rotation: Rotation, sx: f32, sy: f32, sz: f32) {
-        let (rx, ry) = match rotation {
-            Rotation::Deg0 | Rotation::Deg180 => (sx, sy),
-            Rotation::Deg90 | Rotation::Deg270 => (sy, sx),
-        };
-        self.iso_sx = rx;
-        self.iso_sy = ry;
-        self.iso_sz = sz;
     }
 
     fn apply_overload_tint(&mut self) {
@@ -939,15 +941,25 @@ impl PixelBuffer {
 
 fn allocate_iso_canvas(size: GridSize, rotation: Rotation, max_height_px: i32, pad: i32) -> PixelBuffer {
     let rsize = rotation.rotated_size(size);
-    let w_f = rsize.width as f32;
-    let h_f = rsize.height as f32;
-    let min_x = (-h_f) * SPRITE_HALF_W as f32;
-    let max_x = w_f * SPRITE_HALF_W as f32;
-    let min_y = -(max_height_px as f32);
-    let max_y = (w_f + h_f) * SPRITE_HALF_H as f32;
+    allocate_iso_canvas_for_bounds(
+        GridBoundsF::new(0.0, 0.0, rsize.width as f32, rsize.height as f32),
+        max_height_px,
+        pad,
+    )
+}
 
-    let width = ((max_x - min_x).ceil() as usize) + (pad as usize) * 2;
-    let height = ((max_y - min_y).ceil() as usize) + (pad as usize) * 2;
+fn allocate_iso_canvas_for_bounds(
+    bounds: GridBoundsF,
+    max_height_px: i32,
+    pad: i32,
+) -> PixelBuffer {
+    let min_x = (bounds.min_x - bounds.max_y) * SPRITE_HALF_W as f32;
+    let max_x = (bounds.max_x - bounds.min_y) * SPRITE_HALF_W as f32;
+    let min_y = (bounds.min_x + bounds.min_y) * SPRITE_HALF_H as f32 - (max_height_px as f32);
+    let max_y = (bounds.max_x + bounds.max_y) * SPRITE_HALF_H as f32;
+
+    let width = ((max_x - min_x).ceil().max(1.0) as usize) + (pad as usize) * 2;
+    let height = ((max_y - min_y).ceil().max(1.0) as usize) + (pad as usize) * 2;
     let anchor_x = (-min_x).ceil() as i32 + pad;
     let anchor_y = (-min_y).ceil() as i32 + pad;
     PixelBuffer::new(width.max(32), height.max(32), anchor_x, anchor_y)
@@ -1114,60 +1126,70 @@ fn build_component_sprite<'tex>(
     creator: &'tex TextureCreator<WindowContext>,
     def: &ComponentDef,
     rotation: Rotation,
+    variant_index: Option<usize>,
     size_scale: f32,
     variant: u32,
     fault_state: u8,
 ) -> Result<CachedSprite<'tex>, String> {
-    let base_size = def.footprint.size;
-    let scaled_size = def.footprint.scaled_size(size_scale);
-    let sx = if base_size.width > 1 {
-        (scaled_size.width - 1) as f32 / (base_size.width - 1) as f32
-    } else {
-        1.0
-    };
-    let sy = if base_size.height > 1 {
-        (scaled_size.height - 1) as f32 / (base_size.height - 1) as f32
-    } else {
-        size_scale.clamp(0.70, 1.65)
-    };
-    let sz = size_scale.clamp(0.75, 1.65);
+    let resolved = resolve_component_footprint(def.id, def.footprint, variant_index, size_scale);
+    let v_spec = resolve_variant(def.id, variant_index, size_scale);
+    let v_code = v_spec.map(|v| v.code).unwrap_or("");
+    let size = resolved.size;
+    let dims = resolved.dimensions_mm;
+    let b = resolved.local_body_bounds;
+    let (bcx, bcy) = b.center();
 
+    let mut total_local = resolved.world_total_bounds_f(GridPos::ZERO, rotation);
+    total_local = GridBoundsF::new(
+        total_local.min_x - 0.5,
+        total_local.min_y - 0.5,
+        total_local.max_x + 0.5,
+        total_local.max_y + 0.5,
+    );
     let max_h = match def.electrical.model {
         ElectricalModelKind::BenchPowerSupply => 64,
-        ElectricalModelKind::DcMotor => (56.0 * sz).ceil() as i32,
-        _ => (46.0 * sz).ceil() as i32,
+        _ => (resolved.body_height_px as i32).max(20) + 22,
     };
-    let mut pb = allocate_iso_canvas(scaled_size, rotation, max_h, 16);
+    let mut pb = allocate_iso_canvas_for_bounds(total_local, max_h, 16);
 
-    // Draw tinned leads anchored at exact scaled & rotated terminal positions.
+    // Draw tinned leads anchored directly at resolved 2.54 mm breadboard coordinates.
     if !matches!(def.electrical.model, ElectricalModelKind::BenchPowerSupply) {
-        for pin in def.footprint.pins {
-            let local_p = def.footprint.scaled_pin_local(pin.local_pos, size_scale);
-            let rp = rotation.rotate_local(local_p, scaled_size);
-            let (cx, cy) = rot_f(
-                (scaled_size.width as f32 - 1.0) * 0.5,
-                (scaled_size.height as f32 - 1.0) * 0.5,
-                scaled_size,
-                rotation,
-            );
-            let dx = (cx - rp.x as f32).clamp(-0.6, 0.6);
-            let dy = (cy - rp.y as f32).clamp(-0.6, 0.6);
+        let (rcx, rcy) = rot_f(bcx, bcy, size, rotation);
+        let r_axial_px = (17.89 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+            .round()
+            .clamp(4.0, 18.0);
+        for pin in &resolved.pins {
+            let rp = rotation.rotate_local(pin.local_pos, size);
+            let dx = (rcx - rp.x as f32).clamp(-0.65, 0.65);
+            let dy = (rcy - rp.y as f32).clamp(-0.65, 0.65);
             let lead_z = match def.electrical.model {
                 ElectricalModelKind::GroundRef => 2.5,
-                ElectricalModelKind::Led(_) => 4.2 * sz,
-                ElectricalModelKind::DcMotor => 4.6 * sz,
+                ElectricalModelKind::Led(_) => (dims.lead_clearance_mm * 1.15 + 1.5).clamp(4.0, 7.0),
+                ElectricalModelKind::DcMotor => 4.2,
                 ElectricalModelKind::Resistor
                 | ElectricalModelKind::Diode
                 | ElectricalModelKind::SchottkyDiode
-                | ElectricalModelKind::ZenerDiode => 6.8 * sz,
-                ElectricalModelKind::Capacitor { polarized: false }
-                | ElectricalModelKind::SensorActuator(_) => 5.5 * sz,
+                | ElectricalModelKind::ZenerDiode => {
+                    if v_code == "R-5W" || v_code == "R-10W" || v_code == "TO-220-MBR10100" {
+                        5.2
+                    } else {
+                        3.5 + r_axial_px
+                    }
+                }
+                ElectricalModelKind::Inductor => {
+                    if v_code == "IND-EC24" {
+                        3.5 + r_axial_px
+                    } else {
+                        5.2
+                    }
+                }
+                ElectricalModelKind::Capacitor { .. }
+                | ElectricalModelKind::SensorActuator(_) => 5.0,
                 ElectricalModelKind::Switch { momentary: true }
-                | ElectricalModelKind::DigitalGate(GateKind::Not)
-                | ElectricalModelKind::Capacitor { polarized: true } => 4.5 * sz,
+                | ElectricalModelKind::DigitalGate(GateKind::Not) => 4.5,
                 ElectricalModelKind::VoltageRegulator(_)
-                | ElectricalModelKind::SwitchingRegulator(_) => 5.5 * sz,
-                _ => 6.0 * sz,
+                | ElectricalModelKind::SwitchingRegulator(_) => 5.2,
+                _ => 5.5,
             };
             let pos_tip = is_positive_leg_pin(def.electrical.model, pin.id);
             pb.draw_pin_lead(
@@ -1181,8 +1203,9 @@ fn build_component_sprite<'tex>(
         }
     }
 
-    let size = base_size;
-    pb.set_component_scale(rotation, sx, sy, sz);
+    pb.iso_sx = 1.0;
+    pb.iso_sy = 1.0;
+    pb.iso_sz = 1.0;
 
     match def.electrical.model {
         ElectricalModelKind::BenchPowerSupply => {
@@ -1362,25 +1385,25 @@ fn build_component_sprite<'tex>(
             let b1 = [band_color(d1)[0], band_color(d1)[1], band_color(d1)[2]];
             let b2 = [band_color(d2)[0], band_color(d2)[1], band_color(d2)[2]];
             let b3 = [band_color(mult)[0], band_color(mult)[1], band_color(mult)[2]];
-            let tol = [212, 172, 68]; // 5% gold tolerance
+            let tol = [212, 172, 68];
 
-            if size_scale >= 1.85 {
-                // 5W / 10W White Rectangular Ceramic Cement Power Resistor
+            if v_code == "R-5W" || v_code == "R-10W" {
                 let block_top = if overloaded {
                     [248, 172, 146, 255]
                 } else {
                     [236, 236, 230, 255]
                 };
+                let bz1 = (3.5 + resolved.body_height_px as f32).max(11.0);
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
-                    0.35,
-                    -0.22,
-                    1.65,
-                    0.22,
-                    4.2,
-                    12.6,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
+                    3.5,
+                    bz1,
                     block_top,
                     [198, 198, 192, 255],
                     [168, 168, 162, 255],
@@ -1390,43 +1413,55 @@ fn build_component_sprite<'tex>(
                         [72, 74, 80, 255]
                     },
                 );
-                // Ceramic ink bands & wattage marking stripe
-                for (bx, col) in [(0.62, b1), (0.82, b2), (1.02, b3)] {
-                    let (ax, ay) = rot_f(bx, -0.14, size, rotation);
-                    let (cx, cy) = rot_f(bx, 0.14, size, rotation);
-                    let p0 = pb.iso(ax, ay, 12.8);
-                    let p1 = pb.iso(cx, cy, 12.8);
+                let bw = b.width();
+                for (frac, col) in [(0.34, b1), (0.48, b2), (0.62, b3)] {
+                    let bx = b.min_x + bw * frac;
+                    let (ax, ay) = rot_f(bx, b.min_y + 0.15, size, rotation);
+                    let (cx, cy) = rot_f(bx, b.max_y - 0.15, size, rotation);
+                    let p0 = pb.iso(ax, ay, bz1 + 0.2);
+                    let p1 = pb.iso(cx, cy, bz1 + 0.2);
                     pb.thick_line(p0.0, p0.1, p1.0, p1.1, [col[0], col[1], col[2], 240]);
                 }
             } else {
-                // Cylindrical Axial Resistor (Carbon Film beige or Metal Oxide blue-gray for 1W)
                 let body_rgb = if overloaded {
                     [242, 132, 86]
-                } else if (size_scale - 1.5).abs() < 0.12 {
-                    [114, 154, 186] // 1W metal-oxide blue-gray
+                } else if v_code == "R-1W" || v_code == "R-2W" {
+                    [114, 154, 186]
                 } else {
-                    [218, 188, 138] // Standard tan carbon film
+                    [218, 188, 138]
                 };
-                let (ax, ay) = rot_f(0.42, 0.0, size, rotation);
-                let (bx, by) = rot_f(1.58, 0.0, size, rotation);
-                let p0 = pb.iso(ax, ay, 7.6);
-                let p1 = pb.iso(bx, by, 7.6);
-                let r_px = (4.2 * sz.clamp(0.72, 1.38)).round() as i32;
+                let r_px = (17.89 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(4.0, 18.0) as i32;
+                let cap_inset = (r_px as f32 / 22.36).min(0.42 * b.width());
+                let (ax, ay) = rot_f(b.min_x + cap_inset, bcy, size, rotation);
+                let (bx, by) = rot_f(b.max_x - cap_inset, bcy, size, rotation);
+                let z_c = 3.5 + r_px as f32;
+                let p0 = pb.iso(ax, ay, z_c);
+                let p1 = pb.iso(bx, by, z_c);
                 let outline = if overloaded {
                     [239, 68, 68, 255]
                 } else {
                     [62, 50, 34, 255]
                 };
-                // End-cap bulges + main dog-bone cylinder + 4 color bands
-                pb.draw_horizontal_cylinder(p0, p1, r_px, body_rgb, 255, 0.34, &[
-                    (0.14, 0.24, b1),
-                    (0.32, 0.42, b2),
-                    (0.50, 0.60, b3),
-                    (0.78, 0.87, tol),
-                ], outline);
+                pb.draw_horizontal_cylinder(
+                    p0,
+                    p1,
+                    r_px,
+                    body_rgb,
+                    255,
+                    0.34,
+                    &[
+                        (0.14, 0.24, b1),
+                        (0.32, 0.42, b2),
+                        (0.50, 0.60, b3),
+                        (0.78, 0.87, tol),
+                    ],
+                    outline,
+                );
             }
             if overloaded {
-                let (cx, cy) = rot_f(1.0, 0.0, size, rotation);
+                let (cx, cy) = rot_f(bcx, bcy, size, rotation);
                 let (px, py) = pb.iso(cx, cy, 8.5);
                 for dy in -7..=7 {
                     for dx in -7..=7 {
@@ -1690,7 +1725,7 @@ fn build_component_sprite<'tex>(
         }
         ElectricalModelKind::Led(led_color) => {
             let (lr, lg, lb) = led_color.rgba();
-            let lit_level = variant.min(5); // 0 = off, 1..=5 scaled brightness
+            let lit_level = variant.min(5);
             let factor = match lit_level {
                 0 => 0.40,
                 1 => 0.64,
@@ -1705,64 +1740,58 @@ fn build_component_sprite<'tex>(
                 ((lb as f32) * factor).min(255.0) as u8,
             ];
             let dome_alpha = if lit_level == 0 { 210 } else { 244 };
-            let (lcx, lcy) = rot_f(0.5, 0.0, size, rotation);
-            let (cx, cy_base) = pb.iso(lcx, lcy, 4.2);
+            let (lcx, lcy) = rot_f(bcx, bcy, size, rotation);
+            let lead_z = (dims.lead_clearance_mm * 1.15 + 1.5).clamp(4.0, 7.0);
+            let (cx, cy_base) = pb.iso(lcx, lcy, lead_z);
+            let r_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+            let base_rx = (28.284 * r_grid).round().max(6.0) as i32;
+            let base_ry = (14.142 * r_grid).round().max(3.0) as i32;
 
-            if size_scale >= 1.85 {
-                // 1W High-Power LED mounted on a hexagonal aluminum Star MCPCB heatsink!
-                let star_rx = (13.0 * sz.clamp(0.8, 1.35)).round() as i32;
-                let star_ry = (7.0 * sz.clamp(0.8, 1.35)).round() as i32;
+            if v_code == "LED-1W-PWR" {
                 pb.draw_shaded_cylinder(
                     cx,
                     cy_base + 2,
-                    cy_base - 1,
-                    star_rx,
-                    star_ry,
+                    cy_base - 2,
+                    base_rx,
+                    base_ry,
                     [188, 198, 212],
                     0.32,
                     [44, 52, 66, 255],
                 );
                 pb.fill_iso_ellipse(
                     cx,
-                    cy_base - 1,
-                    star_rx,
-                    star_ry,
+                    cy_base - 2,
+                    base_rx,
+                    base_ry,
                     [214, 222, 234, 255],
                     Some([52, 60, 74, 255]),
                 );
-                // White ceramic emitter pad + clear high-dome lens
+                let emit_rx = (base_rx / 2).max(8);
+                let emit_ry = (base_ry / 2).max(4);
                 pb.fill_iso_ellipse(
                     cx,
-                    cy_base - 2,
-                    (star_rx / 2).max(4),
-                    (star_ry / 2).max(2),
+                    cy_base - 3,
+                    emit_rx,
+                    emit_ry,
                     [242, 244, 248, 255],
                     Some([96, 104, 118, 255]),
                 );
                 pb.draw_shaded_dome(
                     cx,
-                    cy_base - 3,
-                    (star_rx / 2).max(4),
-                    (star_ry / 2).max(2),
-                    8,
+                    cy_base - 4,
+                    (emit_rx - 2).max(6),
+                    (emit_ry - 1).max(3),
+                    10,
                     dome_rgb,
                     dome_alpha,
                     0.50,
                     [120, 130, 146, 230],
                 );
             } else {
-                // Standard T-1 (3mm) / T-1 3/4 (5mm) / 8mm epoxy LED package with bottom collar flange & hemispherical dome
-                let base_rx = (7.2 * sz.clamp(0.75, 1.45)).round() as i32;
-                let base_ry = (4.0 * sz.clamp(0.75, 1.45)).round() as i32;
-                let dome_rx = (base_rx - 1).max(4);
-                let dome_ry = (base_ry - 1).max(2);
-                let dome_h = if (size_scale - 1.5).abs() < 0.15 {
-                    8 // Wide straw-hat shorter wide dome
-                } else {
-                    (9.5 * sz.clamp(0.75, 1.4)).round() as i32
-                };
+                let dome_rx = (base_rx * 4 / 5).max(5);
+                let dome_ry = (base_ry * 4 / 5).max(3);
+                let dome_h = (dims.body_height_mm * 1.45).round().max(7.0) as i32;
 
-                // Molded bottom rim collar + darker cathode flat side indicator
                 pb.draw_shaded_cylinder(
                     cx,
                     cy_base + 1,
@@ -1777,12 +1806,10 @@ fn build_component_sprite<'tex>(
                     0.18,
                     [34, 38, 48, 255],
                 );
-                // Flat cathode notch cue near Pin 2 (K-) side
-                let (kx, ky) = rot_f(0.84, 0.0, size, rotation);
-                let (kpx, kpy) = pb.iso(kx, ky, 4.4);
+                let (kx, ky) = rot_f(b.max_x - 0.15, bcy, size, rotation);
+                let (kpx, kpy) = pb.iso(kx, ky, lead_z + 0.5);
                 pb.fill_circle(kpx, kpy, 2, [28, 32, 42, 235]);
 
-                // Translucent hemispherical lens dome
                 pb.draw_shaded_dome(
                     cx,
                     cy_base - 1,
@@ -1798,7 +1825,6 @@ fn build_component_sprite<'tex>(
                         [130, 140, 156, 175]
                     },
                 );
-                // Internal silver lead-frame anvil visible dimly inside unlit epoxy
                 if lit_level == 0 {
                     pb.line(cx - 1, cy_base - 2, cx - 1, cy_base - 5, [190, 200, 214, 120]);
                     pb.line(cx + 1, cy_base - 2, cx + 1, cy_base - 4, [170, 180, 194, 120]);
@@ -1806,7 +1832,7 @@ fn build_component_sprite<'tex>(
             }
 
             if lit_level > 0 {
-                let (_, py_glow) = pb.iso(lcx, lcy, 9.5);
+                let (_, py_glow) = pb.iso(lcx, lcy, lead_z + 6.0);
                 let rad = 5 + lit_level as i32 * 2;
                 for dy in -rad..=rad {
                     for dx in -rad..=rad {
@@ -1834,16 +1860,15 @@ fn build_component_sprite<'tex>(
             let is_zener = matches!(def.electrical.model, ElectricalModelKind::ZenerDiode);
             let is_schottky = matches!(def.electrical.model, ElectricalModelKind::SchottkyDiode);
 
-            if is_schottky && size_scale >= 1.85 {
-                // MBR10100 TO-220AC Tabbed Schottky Power Rectifier
+            if v_code == "TO-220-MBR10100" {
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
-                    0.46,
-                    -0.22,
-                    1.54,
-                    0.22,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
                     5.0,
                     16.5,
                     [42, 46, 56, 255],
@@ -1855,10 +1880,10 @@ fn build_component_sprite<'tex>(
                     &mut pb,
                     size,
                     rotation,
-                    0.50,
-                    -0.24,
-                    1.50,
-                    -0.02,
+                    b.min_x + 0.1,
+                    b.min_y,
+                    b.max_x - 0.1,
+                    b.min_y + b.height() * 0.4,
                     16.5,
                     23.5,
                     [202, 210, 224, 255],
@@ -1866,12 +1891,11 @@ fn build_component_sprite<'tex>(
                     [128, 136, 150, 255],
                     [44, 48, 58, 255],
                 );
-                let (hx, hy) = rot_f(1.0, -0.13, size, rotation);
+                let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.2, size, rotation);
                 let (hpx, hpy) = pb.iso(hx, hy, 20.5);
                 pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
             } else {
-                // Cylindrical Axial Diode: DO-35 Glass orange-amber (1N4148 / Zener) vs DO-41/DO-201 Epoxy black
-                let is_glass = is_zener || (size_scale <= 1.08 && !is_schottky);
+                let is_glass = is_zener || v_code.starts_with("DO-35");
                 let (body_rgb, band_rgb, spec, outline) = if is_glass {
                     ([224, 108, 40], [22, 24, 30], 0.45, [92, 42, 16, 255])
                 } else if is_schottky {
@@ -1879,15 +1903,15 @@ fn build_component_sprite<'tex>(
                 } else {
                     ([42, 46, 54], [220, 226, 236], 0.25, [14, 16, 20, 255])
                 };
-                let (ax, ay) = rot_f(0.56, 0.0, size, rotation);
-                let (bx, by) = rot_f(1.44, 0.0, size, rotation);
-                let p0 = pb.iso(ax, ay, 7.2);
-                let p1 = pb.iso(bx, by, 7.2);
-                let r_px = if is_schottky || size_scale >= 1.4 {
-                    (4.5 * sz.clamp(0.8, 1.3)).round() as i32
-                } else {
-                    (3.4 * sz.clamp(0.78, 1.25)).round() as i32
-                };
+                let r_px = (17.89 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(4.0, 18.0) as i32;
+                let cap_inset = (r_px as f32 / 22.36).min(0.42 * b.width());
+                let (ax, ay) = rot_f(b.min_x + cap_inset, bcy, size, rotation);
+                let (bx, by) = rot_f(b.max_x - cap_inset, bcy, size, rotation);
+                let z_c = 3.5 + r_px as f32;
+                let p0 = pb.iso(ax, ay, z_c);
+                let p1 = pb.iso(bx, by, z_c);
                 pb.draw_horizontal_cylinder(
                     p0,
                     p1,
@@ -1902,18 +1926,19 @@ fn build_component_sprite<'tex>(
         }
         ElectricalModelKind::Capacitor { polarized } => {
             if polarized {
-                // Radial Electrolytic Aluminum Can on 2-hole pitch (Pin 1 = A+, Pin 2 = K-)
                 let is_low_esr = def.id == "cap_elec_low_esr";
                 let sleeve_rgb = if is_low_esr {
-                    [20, 96, 128] // Panasonic FR teal-blue sleeve
+                    [20, 96, 128]
                 } else {
-                    [34, 68, 134] // Classic Nichicon navy sleeve
+                    [34, 68, 134]
                 };
-                let (ccx, ccy) = rot_f(0.5, 0.0, size, rotation);
-                let (cx, cy_bot) = pb.iso(ccx, ccy, 4.2);
-                let (_, cy_top) = pb.iso(ccx, ccy, 17.8);
-                let rx = (8.8 * sz.clamp(0.75, 1.38)).round() as i32;
-                let ry = ((rx as f32) * 0.54).round().max(3.0) as i32;
+                let (ccx, ccy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_bot) = pb.iso(ccx, ccy, 4.5);
+                let top_z = (4.5 + resolved.body_height_px as f32 * 0.85).max(14.5);
+                let (_, cy_top) = pb.iso(ccx, ccy, top_z);
+                let r_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+                let rx = (28.284 * r_grid).round().max(8.0) as i32;
+                let ry = (14.142 * r_grid).round().max(4.0) as i32;
 
                 pb.draw_shaded_cylinder(
                     cx,
@@ -1925,21 +1950,23 @@ fn build_component_sprite<'tex>(
                     0.26,
                     [16, 22, 36, 255],
                 );
-                // Vertical silver-white (-) negative polarity stripe + tick dashes facing Pin 2 (K-)
-                let (kx, ky) = rot_f(0.88, 0.0, size, rotation);
-                let (kpx, kpy_bot) = pb.iso(kx, ky, 4.8);
-                let (_, kpy_top) = pb.iso(kx, ky, 17.0);
+                let k_lx = resolved
+                    .pins
+                    .get(1)
+                    .map_or(b.max_x - 0.1, |p| p.local_pos.x as f32);
+                let (kx, ky) = rot_f(0.5 * (bcx + k_lx), bcy, size, rotation);
+                let (kpx, kpy_bot) = pb.iso(kx, ky, 5.0);
+                let (_, kpy_top) = pb.iso(kx, ky, top_z - 0.8);
                 let stripe_x = kpx.clamp(cx - rx + 2, cx + rx - 2);
                 for sy in kpy_top..=kpy_bot {
                     let stripe_col = if (sy - kpy_top) % 4 == 1 {
-                        [62, 72, 88, 255] // minus '-' notch inside white stripe
+                        [62, 72, 88, 255]
                     } else {
                         [224, 230, 240, 245]
                     };
                     pb.blend_px(stripe_x - 1, sy, stripe_col);
                     pb.blend_px(stripe_x, sy, stripe_col);
                 }
-                // Brushed aluminum rolled top end + cross-scored vent seams
                 pb.fill_iso_ellipse(
                     cx,
                     cy_top,
@@ -1956,108 +1983,134 @@ fn build_component_sprite<'tex>(
                 pb.fill_iso_ellipse(
                     cx,
                     cy_top,
-                    (rx - 2).max(3),
-                    (ry - 1).max(2),
+                    (rx - 3).max(4),
+                    (ry - 2).max(2),
                     [208, 214, 224, 255],
                     Some([74, 82, 96, 255]),
                 );
-                // Pressure-relief K/cross vent score lines on aluminum top
                 pb.line(cx - (rx / 2), cy_top, cx + (rx / 2), cy_top, [120, 128, 142, 230]);
-                pb.line(cx, cy_top - (ry / 2).max(1), cx, cy_top + (ry / 2).max(1), [120, 128, 142, 230]);
-            } else if size_scale >= 1.2 && size_scale <= 1.65 {
-                // Radial Polypropylene MKP Box Film Capacitor (WIMA red / TDK blue-yellow box)
+                pb.line(
+                    cx,
+                    cy_top - (ry / 2).max(1),
+                    cx,
+                    cy_top + (ry / 2).max(1),
+                    [120, 128, 142, 230],
+                );
+            } else if v_code == "CC-250V-MKP" {
+                let top_z = (4.5 + resolved.body_height_px as f32).max(12.5);
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
-                    0.18,
-                    -0.18,
-                    0.82,
-                    0.18,
-                    4.2,
-                    14.5,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
+                    4.5,
+                    top_z,
                     [222, 62, 54, 255],
                     [182, 46, 40, 255],
                     [150, 38, 34, 255],
                     [68, 18, 16, 255],
                 );
-                // Printed capacitance ink stripe across top face
-                let (ax, ay) = rot_f(0.30, 0.0, size, rotation);
-                let (bx, by) = rot_f(0.70, 0.0, size, rotation);
-                let p0 = pb.iso(ax, ay, 14.8);
-                let p1 = pb.iso(bx, by, 14.8);
+                let (ax, ay) = rot_f(b.min_x + b.width() * 0.15, bcy, size, rotation);
+                let (bx, by) = rot_f(b.max_x - b.width() * 0.15, bcy, size, rotation);
+                let p0 = pb.iso(ax, ay, top_z + 0.3);
+                let p1 = pb.iso(bx, by, top_z + 0.3);
                 pb.line(p0.0, p0.1, p1.0, p1.1, [248, 240, 228, 210]);
             } else {
-                // Dipped Ceramic Disc Capacitor (mustard-orange 50V, or HV cobalt blue for 1kV disc)
-                let (ccx, ccy) = rot_f(0.5, 0.0, size, rotation);
-                let (cx, cy_disc) = pb.iso(ccx, ccy, 9.8);
-                let disc_rgb = if size_scale >= 1.85 {
-                    [44, 108, 206] // 1kV HV Y5P blue ceramic disc
+                let (ccx, ccy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_disc) = pb.iso(ccx, ccy, 9.0);
+                let disc_rgb = if v_code == "CC-1KV-DISC" {
+                    [44, 108, 206]
                 } else {
-                    [228, 164, 68] // Classic mustard ceramic disc
+                    [228, 164, 68]
                 };
-                let rx = (6.8 * sz.clamp(0.72, 1.38)).round() as i32;
-                let ry = (3.4 * sz.clamp(0.72, 1.38)).round() as i32;
+                let rx = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
+                    .round()
+                    .max(6.0) as i32;
+                let ry = (14.142 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .max(3.0) as i32;
+                let h_px = (dims.body_height_mm * 1.4).round().clamp(5.0, 14.0) as i32;
                 pb.draw_shaded_dome(
                     cx,
                     cy_disc + 2,
                     rx,
                     ry,
-                    6,
+                    h_px,
                     disc_rgb,
                     255,
                     0.26,
                     [68, 44, 18, 255],
                 );
-                // Glossy ceramic pinch rim near top
-                pb.line(cx - rx / 2, cy_disc - 1, cx + rx / 2, cy_disc - 1, [252, 232, 188, 140]);
+                pb.line(
+                    cx - rx / 2,
+                    cy_disc - 1,
+                    cx + rx / 2,
+                    cy_disc - 1,
+                    [252, 232, 188, 140],
+                );
             }
         }
         ElectricalModelKind::Inductor => {
-            if size_scale >= 1.45 {
-                // Wound Copper Toroidal Inductor Core
-                let (tcx, tcy) = rot_f(1.0, 0.0, size, rotation);
+            if v_code.starts_with("IND-TOR") {
+                let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
                 let (cx, cy) = pb.iso(tcx, tcy, 11.5);
-                let r_out = (12.0 * sz.clamp(0.85, 1.35)).round() as i32;
-                let r_in = (r_out / 2).max(4);
-                pb.draw_toroid(cx, cy, r_out, r_in, [84, 92, 106], [218, 128, 58], 14);
-            } else if size_scale >= 1.2 {
-                // Vertical Ferrite Drum Core Power Inductor with heat-shrink sleeve
-                let (dcx, dcy) = rot_f(1.0, 0.0, size, rotation);
-                let (cx, cy_bot) = pb.iso(dcx, dcy, 4.5);
-                let (_, cy_top) = pb.iso(dcx, dcy, 15.5);
+                let r_out = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
+                    .round()
+                    .max(12.0) as i32;
+                let r_in = (r_out / 2).max(5);
+                let turns = if v_code == "IND-TOR-10A" { 20 } else { 15 };
+                pb.draw_toroid(cx, cy, r_out, r_in, [84, 92, 106], [218, 128, 58], turns);
+            } else if v_code == "IND-DRUM-2A" {
+                let (dcx, dcy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_bot) = pb.iso(dcx, dcy, 4.8);
+                let (_, cy_top) = pb.iso(dcx, dcy, 4.8 + resolved.body_height_px as f32 * 0.9);
+                let r_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+                let rx = (28.284 * r_grid).round().max(9.0) as i32;
+                let ry = (14.142 * r_grid).round().max(5.0) as i32;
                 pb.draw_shaded_cylinder(
                     cx,
                     cy_bot,
                     cy_top,
-                    9,
-                    5,
+                    rx,
+                    ry,
                     [44, 48, 56],
                     0.20,
                     [16, 18, 24, 255],
                 );
-                // Visible copper winding slot around waist
                 pb.draw_shaded_cylinder(
                     cx,
                     cy_bot - 3,
                     cy_top + 3,
-                    8,
-                    4,
+                    (rx - 2).max(6),
+                    (ry - 1).max(3),
                     [196, 114, 52],
                     0.30,
                     [48, 28, 14, 255],
                 );
-                pb.fill_iso_ellipse(cx, cy_top, 9, 5, [72, 78, 90, 255], Some([22, 24, 30, 255]));
+                pb.fill_iso_ellipse(
+                    cx,
+                    cy_top,
+                    rx,
+                    ry,
+                    [72, 78, 90, 255],
+                    Some([22, 24, 30, 255]),
+                );
             } else {
-                // EC24 Seafoam-Green Axial Ferrite Choke with silver/color identification rings
-                let (ax, ay) = rot_f(0.45, 0.0, size, rotation);
-                let (bx, by) = rot_f(1.55, 0.0, size, rotation);
-                let p0 = pb.iso(ax, ay, 7.8);
-                let p1 = pb.iso(bx, by, 7.8);
+                let r_px = (17.89 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(5.0, 14.0) as i32;
+                let cap_inset = (r_px as f32 / 22.36).min(0.42 * b.width());
+                let (ax, ay) = rot_f(b.min_x + cap_inset, bcy, size, rotation);
+                let (bx, by) = rot_f(b.max_x - cap_inset, bcy, size, rotation);
+                let p0 = pb.iso(ax, ay, 3.5 + r_px as f32);
+                let p1 = pb.iso(bx, by, 3.5 + r_px as f32);
                 pb.draw_horizontal_cylinder(
                     p0,
                     p1,
-                    5,
+                    r_px,
                     [96, 168, 134],
                     255,
                     0.28,
@@ -2072,33 +2125,76 @@ fn build_component_sprite<'tex>(
             }
         }
         ElectricalModelKind::Potentiometer => {
-            // Square blue trim/rotary casing + metallic threaded collar + rotating knurled shaft driven by wiper
-            rot_box(
-                &mut pb,
-                size,
-                rotation,
-                0.44,
-                0.44,
-                1.56,
-                1.56,
-                4.2,
-                12.2,
-                [42, 108, 204, 255],
-                [28, 80, 158, 255],
-                [22, 64, 128, 255],
-                [14, 26, 48, 255],
-            );
-            let (pcx, pcy) = rot_f(1.0, 1.0, size, rotation);
-            let (cx, cy_collar) = pb.iso(pcx, pcy, 12.2);
-            let (_, cy_knob_bot) = pb.iso(pcx, pcy, 14.5);
-            let (_, cy_knob_top) = pb.iso(pcx, pcy, 22.8);
-            // Brass/aluminum hex collar ring
+            let body_top_z = if v_code == "POT-9MM" { 12.2 } else { 14.5 };
+            if v_code == "POT-9MM" {
+                rot_box(
+                    &mut pb,
+                    size,
+                    rotation,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
+                    4.2,
+                    body_top_z,
+                    [42, 108, 204, 255],
+                    [28, 80, 158, 255],
+                    [22, 64, 128, 255],
+                    [14, 26, 48, 255],
+                );
+            } else {
+                let (pcx, pcy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_bot) = pb.iso(pcx, pcy, 4.5);
+                let (_, cy_top) = pb.iso(pcx, pcy, body_top_z);
+                let r_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+                let body_rx = (28.284 * r_grid).round().max(12.0) as i32;
+                let body_ry = (14.142 * r_grid).round().max(6.0) as i32;
+                let base_rgb = if v_code == "POT-2W-WW" {
+                    [144, 62, 48]
+                } else {
+                    [62, 70, 86]
+                };
+                pb.draw_shaded_cylinder(
+                    cx,
+                    cy_bot,
+                    cy_top,
+                    body_rx,
+                    body_ry,
+                    base_rgb,
+                    0.24,
+                    [20, 24, 34, 255],
+                );
+                pb.fill_iso_ellipse(
+                    cx,
+                    cy_top,
+                    body_rx,
+                    body_ry,
+                    [
+                        base_rgb[0].saturating_add(24),
+                        base_rgb[1].saturating_add(24),
+                        base_rgb[2].saturating_add(24),
+                        255,
+                    ],
+                    Some([24, 28, 38, 255]),
+                );
+            }
+            let (pcx, pcy) = rot_f(bcx, bcy, size, rotation);
+            let shaft_d_mm = dims.shaft.map_or(4.5, |s| s.diameter_mm);
+            let shaft_l_px = dims.shaft.map_or(8.0, |s| (s.length_mm * 0.95).clamp(5.0, 16.0));
+            let (cx, cy_collar) = pb.iso(pcx, pcy, body_top_z);
+            let (_, cy_knob_bot) = pb.iso(pcx, pcy, body_top_z + 2.4);
+            let (_, cy_knob_top) = pb.iso(pcx, pcy, body_top_z + 2.4 + shaft_l_px);
+            let s_grid = 0.5 * (shaft_d_mm / GRID_PITCH_MM);
+            let shaft_r = (28.284 * s_grid).round().max(5.0) as i32;
+            let shaft_ry = (14.142 * s_grid).round().max(3.0) as i32;
+            let collar_r = (shaft_r + 3).max(8);
+            let collar_ry = (shaft_ry + 2).max(4);
             pb.draw_shaded_cylinder(
                 cx,
                 cy_collar,
                 cy_knob_bot,
-                9,
-                5,
+                collar_r,
+                collar_ry,
                 [172, 180, 194],
                 0.35,
                 [38, 44, 56, 255],
@@ -2106,14 +2202,11 @@ fn build_component_sprite<'tex>(
             pb.fill_iso_ellipse(
                 cx,
                 cy_knob_bot,
-                9,
-                5,
+                collar_r,
+                collar_ry,
                 [204, 212, 224, 255],
                 Some([48, 54, 68, 255]),
             );
-            // Rotating knurled cylinder shaft
-            let shaft_r = (7.0 * sz.clamp(0.85, 1.28)).round() as i32;
-            let shaft_ry = ((shaft_r as f32) * 0.56).round().max(3.0) as i32;
             pb.draw_shaded_cylinder(
                 cx,
                 cy_knob_bot,
@@ -2132,7 +2225,6 @@ fn build_component_sprite<'tex>(
                 [226, 232, 242, 255],
                 Some([44, 52, 66, 255]),
             );
-            // Physical wiper angle notch across top face (variant 0..=16 maps -135° .. +135°)
             let frac = (variant.min(16) as f32) / 16.0;
             let theta = (-0.75 + frac * 1.5) * std::f32::consts::PI;
             let ix = (theta.sin() * (shaft_r as f32 * 0.85)).round() as i32;
@@ -2141,16 +2233,15 @@ fn build_component_sprite<'tex>(
             pb.blend_px(cx + ix, cy_knob_top + iy, [56, 189, 248, 255]);
         }
         ElectricalModelKind::Bjt { is_npn } => {
-            if size_scale >= 1.85 {
-                // TO-220 TIP31C / TIP32C Power Transistor with metal heatsink tab
+            if v_code.starts_with("TO-220") {
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
-                    0.52,
-                    0.56,
-                    1.50,
-                    1.44,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
                     5.0,
                     17.5,
                     if is_npn { [38, 42, 50, 255] } else { [48, 42, 58, 255] },
@@ -2162,30 +2253,29 @@ fn build_component_sprite<'tex>(
                     &mut pb,
                     size,
                     rotation,
-                    0.58,
-                    0.56,
-                    1.44,
-                    0.72,
+                    b.min_x + 0.15,
+                    b.min_y,
+                    b.max_x - 0.15,
+                    b.min_y + b.height() * 0.40,
                     17.5,
-                    24.5,
+                    24.8,
                     [202, 210, 224, 255],
                     [156, 164, 178, 255],
                     [128, 136, 150, 255],
                     [44, 48, 58, 255],
                 );
-                let (hx, hy) = rot_f(1.0, 0.64, size, rotation);
-                let (hpx, hpy) = pb.iso(hx, hy, 21.0);
+                let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.2, size, rotation);
+                let (hpx, hpy) = pb.iso(hx, hy, 21.5);
                 pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
-            } else if size_scale >= 1.35 {
-                // TO-126 BD139 / BD140 Flat Plastic Medium Power Package with bolt hole
+            } else if v_code.starts_with("TO-126") {
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
-                    0.62,
-                    0.70,
-                    1.40,
-                    1.28,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
                     5.0,
                     18.5,
                     if is_npn { [42, 46, 54, 255] } else { [54, 46, 62, 255] },
@@ -2193,70 +2283,95 @@ fn build_component_sprite<'tex>(
                     [20, 22, 28, 255],
                     [12, 14, 18, 255],
                 );
-                let (hx, hy) = rot_f(1.0, 0.98, size, rotation);
+                let (hx, hy) = rot_f(bcx, bcy, size, rotation);
                 let (hpx, hpy) = pb.iso(hx, hy, 15.0);
                 pb.fill_circle(hpx, hpy, 2, [196, 204, 216, 220]);
             } else {
-                // Classic TO-92 D-shaped molded black epoxy capsule
-                let (bcx, bcy) = rot_f(1.0, 1.0, size, rotation);
-                let (cx, cy_bot) = pb.iso(bcx, bcy, 5.2);
-                let (_, cy_top) = pb.iso(bcx, bcy, 15.0);
+                let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_bot) = pb.iso(tcx, tcy, 5.0);
+                let (_, cy_top) = pb.iso(tcx, tcy, 14.5);
+                let rx = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(7.0, 18.0) as i32;
+                let ry = (14.142 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(4.0, 10.0) as i32;
                 let body_rgb = if is_npn { [42, 46, 54] } else { [54, 46, 64] };
-                pb.draw_shaded_cylinder(cx, cy_bot, cy_top, 7, 4, body_rgb, 0.24, [12, 14, 18, 255]);
+                pb.draw_shaded_cylinder(cx, cy_bot, cy_top, rx, ry, body_rgb, 0.24, [12, 14, 18, 255]);
                 pb.fill_iso_ellipse(
                     cx,
                     cy_top,
-                    7,
-                    4,
+                    rx,
+                    ry,
                     [body_rgb[0] + 12, body_rgb[1] + 12, body_rgb[2] + 12, 255],
                     Some([14, 16, 20, 255]),
                 );
-                // Crisp beveled flat front label face distinguishing Pin 1-2-3 E-B-C
-                pb.line(cx - 4, cy_top + 2, cx + 4, cy_top + 2, [160, 168, 182, 190]);
+                pb.line(cx - rx / 2, cy_top + 2, cx + rx / 2, cy_top + 2, [160, 168, 182, 190]);
             }
         }
         ElectricalModelKind::Mosfet { .. } => {
-            // Power TO-220 / TO-247 MOSFET with silver metal tab + circular mounting bore + laser band
-            rot_box(
-                &mut pb,
-                size,
-                rotation,
-                0.50,
-                0.54,
-                1.52,
-                1.46,
-                5.0,
-                17.8,
-                [36, 40, 48, 255],
-                [24, 28, 34, 255],
-                [18, 20, 26, 255],
-                [10, 12, 16, 255],
-            );
-            rot_box(
-                &mut pb,
-                size,
-                rotation,
-                0.56,
-                0.54,
-                1.46,
-                0.72,
-                17.8,
-                25.2,
-                [204, 212, 226, 255],
-                [158, 166, 180, 255],
-                [130, 138, 152, 255],
-                [44, 48, 58, 255],
-            );
-            // Circular mounting screw bore punched in heatsink tab
-            let (hx, hy) = rot_f(1.0, 0.63, size, rotation);
-            let (hpx, hpy) = pb.iso(hx, hy, 22.0);
-            pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
-            // Subtle white laser silk mark across front face
-            let (sx0, sy0) = rot_f(0.68, 1.0, size, rotation);
-            let (sx1, sy1) = rot_f(1.34, 1.0, size, rotation);
-            let p0 = pb.iso(sx0, sy0, 18.0);
-            let p1 = pb.iso(sx1, sy1, 18.0);
-            pb.line(p0.0, p0.1, p1.0, p1.1, [196, 204, 218, 180]);
+            if v_code == "TO-92-2N7000" {
+                let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
+                let (cx, cy_bot) = pb.iso(tcx, tcy, 5.0);
+                let (_, cy_top) = pb.iso(tcx, tcy, 14.5);
+                let rx = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(7.0, 18.0) as i32;
+                let ry = (14.142 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
+                    .round()
+                    .clamp(4.0, 10.0) as i32;
+                pb.draw_shaded_cylinder(cx, cy_bot, cy_top, rx, ry, [40, 44, 52], 0.24, [12, 14, 18, 255]);
+                pb.fill_iso_ellipse(
+                    cx,
+                    cy_top,
+                    rx,
+                    ry,
+                    [54, 58, 68, 255],
+                    Some([14, 16, 20, 255]),
+                );
+                pb.line(cx - rx / 2, cy_top + 2, cx + rx / 2, cy_top + 2, [160, 168, 182, 190]);
+            } else {
+                let body_top_z = if v_code == "TO-247-IRFP260N" { 21.0 } else { 17.5 };
+                let tab_top_z = resolved.body_height_px as f32;
+                rot_box(
+                    &mut pb,
+                    size,
+                    rotation,
+                    b.min_x,
+                    b.min_y,
+                    b.max_x,
+                    b.max_y,
+                    5.0,
+                    body_top_z,
+                    [36, 40, 48, 255],
+                    [24, 28, 34, 255],
+                    [18, 20, 26, 255],
+                    [10, 12, 16, 255],
+                );
+                rot_box(
+                    &mut pb,
+                    size,
+                    rotation,
+                    b.min_x + 0.15,
+                    b.min_y,
+                    b.max_x - 0.15,
+                    b.min_y + b.height() * 0.42,
+                    body_top_z,
+                    tab_top_z,
+                    [204, 212, 226, 255],
+                    [158, 166, 180, 255],
+                    [130, 138, 152, 255],
+                    [44, 48, 58, 255],
+                );
+                let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.21, size, rotation);
+                let (hpx, hpy) = pb.iso(hx, hy, tab_top_z - 3.0);
+                pb.fill_circle(hpx, hpy, if v_code == "TO-247-IRFP260N" { 3 } else { 2 }, [28, 32, 40, 255]);
+                let (sx0, sy0) = rot_f(b.min_x + b.width() * 0.18, bcy, size, rotation);
+                let (sx1, sy1) = rot_f(b.max_x - b.width() * 0.18, bcy, size, rotation);
+                let p0 = pb.iso(sx0, sy0, body_top_z + 0.2);
+                let p1 = pb.iso(sx1, sy1, body_top_z + 0.2);
+                pb.line(p0.0, p0.1, p1.0, p1.1, [196, 204, 218, 180]);
+            }
         }
         ElectricalModelKind::VoltageRegulator(reg) => {
             use pixelcircuit::core::electrical::LinearRegulatorModel;
@@ -2966,12 +3081,12 @@ fn build_component_sprite<'tex>(
             }
         }
         ElectricalModelKind::SensorActuator(TransducerKind::Photoresistor) => {
-            // Circular white ceramic LDR body + red-brown CdS serpentine track zig-zag
-            let (lcx, lcy) = rot_f(0.5, 0.0, size, rotation);
+            let (lcx, lcy) = rot_f(bcx, bcy, size, rotation);
             let (cx, cy_bot) = pb.iso(lcx, lcy, 4.5);
-            let (_, cy_top) = pb.iso(lcx, lcy, 8.6);
-            let rx = (8.5 * sz.clamp(0.75, 1.35)).round() as i32;
-            let ry = ((rx as f32) * 0.56).round().max(3.0) as i32;
+            let (_, cy_top) = pb.iso(lcx, lcy, 4.5 + resolved.body_height_px as f32 * 0.55);
+            let r_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+            let rx = (28.284 * r_grid).round().max(8.0) as i32;
+            let ry = (14.142 * r_grid).round().max(4.0) as i32;
             pb.draw_shaded_cylinder(
                 cx,
                 cy_bot,
@@ -2988,10 +3103,9 @@ fn build_component_sprite<'tex>(
                 _ => [226, 196, 158, 255],
             };
             pb.fill_iso_ellipse(cx, cy_top, rx, ry, face_col, Some([72, 78, 90, 255]));
-            // Characteristic red-orange CdS serpentine zig-zag fingers
             let cds_col = [184, 72, 34, 240];
             for step in -2..=2 {
-                let x_off = step * 2;
+                let x_off = step * (rx / 4).max(2);
                 let y_span = (ry - 2).max(1);
                 pb.line(
                     cx + x_off,
@@ -3004,15 +3118,14 @@ fn build_component_sprite<'tex>(
             pb.line(cx - (rx / 2), cy_top, cx + (rx / 2), cy_top, [255, 244, 224, 120]);
         }
         ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion) => {
-            // FC-51 Blue Optical IR Reflective PCB (pins West x=0, twin IR LEDs facing East)
             rot_box(
                 &mut pb,
                 size,
                 rotation,
-                0.05,
-                0.05,
-                1.85,
-                1.95,
+                b.min_x,
+                b.min_y,
+                b.max_x,
+                b.max_y,
                 3.0,
                 6.2,
                 [24, 78, 152, 255],
@@ -3020,15 +3133,16 @@ fn build_component_sprite<'tex>(
                 [14, 44, 96, 255],
                 [10, 24, 54, 255],
             );
-            // LM393 comparator IC + blue trimmer potentiometer on top
+            let bw = b.width();
+            let bh = b.height();
             rot_box(
                 &mut pb,
                 size,
                 rotation,
-                0.45,
-                0.35,
-                1.10,
-                0.95,
+                b.min_x + bw * 0.20,
+                b.min_y + bh * 0.16,
+                b.min_x + bw * 0.50,
+                b.min_y + bh * 0.48,
                 6.2,
                 9.8,
                 [38, 120, 214, 255],
@@ -3040,10 +3154,10 @@ fn build_component_sprite<'tex>(
                 &mut pb,
                 size,
                 rotation,
-                0.55,
-                1.15,
-                1.15,
-                1.65,
+                b.min_x + bw * 0.25,
+                b.min_y + bh * 0.56,
+                b.min_x + bw * 0.55,
+                b.min_y + bh * 0.84,
                 6.2,
                 8.5,
                 [34, 38, 48, 255],
@@ -3051,17 +3165,16 @@ fn build_component_sprite<'tex>(
                 [18, 20, 28, 255],
                 [8, 10, 14, 255],
             );
-            // Twin front IR emitter (clear/blue-tint) & IR photodiode (dark tint) pointing East
             for (ly, top_c, side_c) in [
-                (0.55, [215, 228, 255, 255], [140, 168, 218, 255]),
-                (1.45, [48, 52, 72, 255], [26, 28, 42, 255]),
+                (b.min_y + bh * 0.28, [215, 228, 255, 255], [140, 168, 218, 255]),
+                (b.min_y + bh * 0.72, [48, 52, 72, 255], [26, 28, 42, 255]),
             ] {
-                let (cx, cy) = rot_f(1.92, ly, size, rotation);
+                let (cx, cy) = rot_f(b.max_x - 0.12, ly, size, rotation);
                 let (px, py) = pb.iso(cx, cy, 7.0);
                 pb.fill_circle(px, py, 4, side_c);
                 pb.fill_circle(px, py - 1, 2, top_c);
             }
-            let (sx, sy) = rot_f(0.32, 1.55, size, rotation);
+            let (sx, sy) = rot_f(b.min_x + bw * 0.12, b.max_y - bh * 0.20, size, rotation);
             let (spx, spy) = pb.iso(sx, sy, 6.4);
             if (variant & 1) == 1 {
                 pb.fill_circle(spx, spy, 4, [74, 222, 128, 120]);
@@ -3071,15 +3184,14 @@ fn build_component_sprite<'tex>(
             }
         }
         ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => {
-            // HC-SR501 Green PCB base (3 pins along South edge y=1)
             rot_box(
                 &mut pb,
                 size,
                 rotation,
-                0.0,
-                0.0,
-                2.0,
-                1.0,
+                b.min_x,
+                b.min_y,
+                b.max_x,
+                b.max_y,
                 3.2,
                 6.5,
                 [24, 114, 62, 255],
@@ -3087,43 +3199,37 @@ fn build_component_sprite<'tex>(
                 [14, 70, 36, 255],
                 [8, 34, 18, 255],
             );
-            // White Fresnel geodesic hemisphere dome mounted on top center
-            let (dcx, dcy) = rot_f(1.0, 0.45, size, rotation);
+            let (dcx, dcy) = rot_f(bcx, bcy, size, rotation);
             let (px, py_base) = pb.iso(dcx, dcy, 6.5);
-            let rx = (13.0 * sz).round() as i32;
-            let ry = (7.0 * sz).round() as i32;
+            let dome_r_grid = 0.36 * (dims.body_length_mm.min(dims.body_width_mm) / GRID_PITCH_MM);
+            let rx = (28.284 * dome_r_grid).round().max(12.0) as i32;
+            let ry = (14.142 * dome_r_grid).round().max(6.0) as i32;
+            let dome_h = (resolved.body_height_px as i32 - 6).clamp(10, 22);
             pb.draw_shaded_dome(
                 px,
                 py_base,
                 rx,
                 ry,
-                (11.0 * sz).round() as i32,
+                dome_h,
                 [238, 242, 248],
                 255,
                 0.28,
                 [112, 124, 140, 255],
             );
-            // Faceted Fresnel geodesic lines
             pb.line(px - rx / 2, py_base - 4, px + rx / 2, py_base - 4, [186, 198, 214, 165]);
-            pb.line(px, py_base - (9.0 * sz) as i32, px, py_base + ry / 2, [186, 198, 214, 165]);
+            pb.line(px, py_base - dome_h, px, py_base + ry / 2, [186, 198, 214, 165]);
             if (variant & 1) == 1 {
                 pb.fill_iso_ellipse(px, py_base - 5, rx, ry, [251, 146, 60, 82], None);
             }
         }
         ElectricalModelKind::DcMotor => {
-            // Realistic vertically oriented brushed DC hobby motor:
-            // bottom insulator brush cap + terminals -> brushed cylindrical metal can ->
-            // circular top end-cap + bronze bearing boss -> upward rotating steel shaft.
-            let (mcx, mcy) = rot_f(1.0, 0.0, size, rotation);
+            let (mcx, mcy) = rot_f(bcx, bcy, size, rotation);
             let (cx, cy_ground) = pb.iso(mcx, mcy, 0.0);
 
-            let can_scale = if size_scale < 1.0 {
-                size_scale.clamp(0.68, 1.0)
-            } else {
-                sz
-            };
-            let rx = (13.0 * can_scale).round().max(8.0) as i32;
-            let ry = ((rx as f32) * 0.52).round().max(4.0) as i32;
+            let rx_grid = 0.5 * (dims.body_length_mm / GRID_PITCH_MM);
+            let ry_grid = 0.5 * (dims.body_width_mm / GRID_PITCH_MM);
+            let rx = (28.284 * rx_grid).round().max(10.0) as i32;
+            let ry = (14.142 * ry_grid).round().max(5.0) as i32;
 
             pb.fill_iso_ellipse(
                 cx + 1,
@@ -3134,14 +3240,21 @@ fn build_component_sprite<'tex>(
                 None,
             );
 
-            let (_, cy_bell_bot) = pb.iso(mcx, mcy, 4.4);
-            let (_, cy_bell_top) = pb.iso(mcx, mcy, 7.6);
-            let (_, cy_can_top) = pb.iso(mcx, mcy, 25.8);
-            let (_, cy_boss_top) = pb.iso(mcx, mcy, 29.8);
-            let (_, cy_shaft_top) = pb.iso(mcx, mcy, 40.8);
+            let body_h = resolved.body_height_px as f32;
+            let shaft_l_px = dims.shaft.map_or(12.0, |s| (s.length_mm * 0.9).clamp(6.0, 20.0));
+            let z_can_top = (body_h - shaft_l_px).max(16.0);
+            let z_bell_top = (4.2 + (z_can_top - 4.2) * 0.18).max(7.0);
+            let z_boss_top = z_can_top + (rx as f32 * 0.12).clamp(2.5, 5.5);
+            let z_shaft_top = z_boss_top + shaft_l_px;
 
-            let bell_rx = (rx - 1).max(6);
-            let bell_ry = (ry - 1).max(3);
+            let (_, cy_bell_bot) = pb.iso(mcx, mcy, 4.2);
+            let (_, cy_bell_top) = pb.iso(mcx, mcy, z_bell_top);
+            let (_, cy_can_top) = pb.iso(mcx, mcy, z_can_top);
+            let (_, cy_boss_top) = pb.iso(mcx, mcy, z_boss_top);
+            let (_, cy_shaft_top) = pb.iso(mcx, mcy, z_shaft_top);
+
+            let bell_rx = (rx - 2).max(8);
+            let bell_ry = (ry - 1).max(4);
             pb.draw_shaded_cylinder(
                 cx,
                 cy_bell_bot,
@@ -3195,7 +3308,7 @@ fn build_component_sprite<'tex>(
                 }
             }
 
-            if rx >= 10 {
+            if rx >= 14 {
                 let vent_y0 = cy_can_top + 4;
                 let vent_y1 = (band_top - 1).max(vent_y0 + 1);
                 for slot_nx in [-0.55_f32, 0.55_f32] {
@@ -3223,14 +3336,14 @@ fn build_component_sprite<'tex>(
                     pb.blend_px(cx + dx, cy_can_top + arc, [236, 244, 252, 230]);
                 }
             }
-            if rx >= 10 {
+            if rx >= 14 {
                 let screw_off = (rx as f32 * 0.58).round() as i32;
-                pb.fill_circle(cx - screw_off, cy_can_top, 1, [54, 64, 80, 255]);
-                pb.fill_circle(cx + screw_off, cy_can_top, 1, [54, 64, 80, 255]);
+                pb.fill_circle(cx - screw_off, cy_can_top, 2, [54, 64, 80, 255]);
+                pb.fill_circle(cx + screw_off, cy_can_top, 2, [54, 64, 80, 255]);
             }
 
-            let boss_rx = ((rx as f32) * 0.38).round().max(4.0) as i32;
-            let boss_ry = ((ry as f32) * 0.40).round().max(2.0) as i32;
+            let boss_rx = ((rx as f32) * 0.32).round().max(5.0) as i32;
+            let boss_ry = ((ry as f32) * 0.34).round().max(2.0) as i32;
             pb.draw_shaded_cylinder(
                 cx,
                 cy_can_top,
@@ -3253,8 +3366,10 @@ fn build_component_sprite<'tex>(
             let bore_ry = (boss_ry - 1).max(1);
             pb.fill_iso_ellipse(cx, cy_boss_top, bore_rx, bore_ry, [34, 40, 52, 255], None);
 
-            let shaft_rx = ((rx as f32) * 0.18).round().max(2.0) as i32;
-            let shaft_ry = ((shaft_rx as f32) * 0.55).round().max(1.0) as i32;
+            let shaft_d_mm = dims.shaft.map_or(2.0, |s| s.diameter_mm);
+            let s_grid = 0.5 * (shaft_d_mm / GRID_PITCH_MM);
+            let shaft_rx = (28.284 * s_grid).round().max(2.0) as i32;
+            let shaft_ry = (14.142 * s_grid).round().max(1.0) as i32;
             pb.draw_shaded_cylinder(
                 cx,
                 cy_boss_top,
@@ -3303,68 +3418,72 @@ fn build_component_sprite<'tex>(
             }
         }
         ElectricalModelKind::Transformer => {
-            // Laminated E-I Steel Core + Twin Wound Copper Primary/Secondary Bobbins + Phase Dots
+            let core_top_z = (resolved.body_height_px as f32 * 0.62).max(14.0);
+            let bob_top_z = (resolved.body_height_px as f32 * 0.74).max(17.5);
             rot_box(
                 &mut pb,
                 size,
                 rotation,
-                0.28,
-                0.18,
-                1.72,
-                2.82,
+                b.min_x,
+                b.min_y,
+                b.max_x,
+                b.max_y,
                 4.0,
-                16.2,
+                core_top_z,
                 [108, 118, 134, 255],
                 [72, 80, 96, 255],
                 [54, 62, 74, 255],
                 [18, 22, 28, 255],
             );
-            // Horizontal silicon-steel lamination seams on core top/flanks
-            for y_seam in [0.45_f32, 0.85, 1.25, 1.65, 2.05, 2.45] {
-                let (ax, ay) = rot_f(0.30, y_seam, size, rotation);
-                let (bx, by) = rot_f(1.70, y_seam, size, rotation);
-                let p0 = pb.iso(ax, ay, 16.4);
-                let p1 = pb.iso(bx, by, 16.4);
+            let bw = b.width();
+            let bh = b.height();
+            for step in 1..6 {
+                let y_seam = b.min_y + bh * (step as f32 / 6.0);
+                let (ax, ay) = rot_f(b.min_x + 0.1, y_seam, size, rotation);
+                let (bx, by) = rot_f(b.max_x - 0.1, y_seam, size, rotation);
+                let p0 = pb.iso(ax, ay, core_top_z + 0.2);
+                let p1 = pb.iso(bx, by, core_top_z + 0.2);
                 pb.line(p0.0, p0.1, p1.0, p1.1, [48, 54, 66, 210]);
             }
-            // Primary & Secondary yellow-tape-wrapped copper winding bobbins
             for (bx0, bx1, wrap_col) in [
-                (0.42, 0.94, [218, 128, 58, 255]),
-                (1.06, 1.58, [226, 152, 54, 255]),
+                (b.min_x + bw * 0.12, b.min_x + bw * 0.45, [218, 128, 58, 255]),
+                (b.min_x + bw * 0.55, b.min_x + bw * 0.88, [226, 152, 54, 255]),
             ] {
                 rot_box(
                     &mut pb,
                     size,
                     rotation,
                     bx0,
-                    0.42,
+                    b.min_y + bh * 0.14,
                     bx1,
-                    2.58,
+                    b.max_y - bh * 0.14,
                     6.0,
-                    19.4,
+                    bob_top_z,
                     wrap_col,
                     [172, 96, 44, 255],
                     [142, 78, 34, 255],
                     [54, 30, 14, 255],
                 );
-                // Winding turn ribs
-                for wy in [0.75_f32, 1.10, 1.45, 1.80, 2.15] {
-                    let (ax, ay) = rot_f(bx0 + 0.04, wy, size, rotation);
-                    let (bx, by) = rot_f(bx1 - 0.04, wy, size, rotation);
-                    let p0 = pb.iso(ax, ay, 19.6);
-                    let p1 = pb.iso(bx, by, 19.6);
+                for w_step in 1..5 {
+                    let wy = b.min_y + bh * (0.18 + 0.64 * (w_step as f32 / 5.0));
+                    let (ax, ay) = rot_f(bx0 + 0.08, wy, size, rotation);
+                    let (bx, by) = rot_f(bx1 - 0.08, wy, size, rotation);
+                    let p0 = pb.iso(ax, ay, bob_top_z + 0.2);
+                    let p1 = pb.iso(bx, by, bob_top_z + 0.2);
                     pb.line(p0.0, p0.1, p1.0, p1.1, [120, 62, 24, 210]);
                 }
             }
-            // Phase polarity dots near Pin 1 (P1) and Pin 3 (S1)
-            for &(dx, dy) in &[(0.55_f32, 0.55), (1.45, 0.55)] {
+            for &(dx, dy) in &[
+                (b.min_x + bw * 0.22, b.min_y + bh * 0.22),
+                (b.min_x + bw * 0.78, b.min_y + bh * 0.22),
+            ] {
                 let (wx, wy) = rot_f(dx, dy, size, rotation);
-                let (px, py) = pb.iso(wx, wy, 19.8);
+                let (px, py) = pb.iso(wx, wy, bob_top_z + 0.5);
                 pb.fill_circle(px, py, 2, [242, 244, 248, 235]);
             }
             if variant >= 1 {
-                let (cx, cy) = rot_f(1.0, 1.5, size, rotation);
-                let (px, py) = pb.iso(cx, cy, 19.8);
+                let (cx, cy) = rot_f(bcx, bcy, size, rotation);
+                let (px, py) = pb.iso(cx, cy, bob_top_z + 0.5);
                 pb.fill_circle(px, py, 3, [56, 189, 248, 230]);
             }
         }

@@ -1301,10 +1301,50 @@ fn handle_event(
                 if let Some(drag) = state.move_drag.take() {
                     moved_any = drag.moved;
                     if drag.moved {
-                        let after = state.topology.clone();
-                        state
-                            .history
-                            .record_transition("Move selection", drag.snapshot_before, after);
+                        let moved_cids: Vec<ComponentId> = state
+                            .selection
+                            .iter()
+                            .filter_map(|s| match s {
+                                Selectable::Component(cid) => {
+                                    let old_orig =
+                                        drag.snapshot_before.component(*cid).map(|c| c.origin);
+                                    let new_orig = state.topology.component(*cid).map(|c| c.origin);
+                                    if old_orig != new_orig {
+                                        Some(*cid)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let mut block_issue = None;
+                        for &cid in &moved_cids {
+                            if let Some(comp) = state.topology.component(cid) {
+                                if let Err(issue) = state.topology.validate_component_placement_ignoring(
+                                    comp.def_id,
+                                    comp.origin,
+                                    comp.rotation,
+                                    comp.variant_index,
+                                    comp.size_scale,
+                                    &moved_cids,
+                                    catalog,
+                                ) {
+                                    block_issue = Some(issue);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(issue) = block_issue {
+                            state.topology = drag.snapshot_before;
+                            state.sync_netlist(catalog);
+                            state.push_log(LogLevel::Warn, "MOVE", issue.message());
+                        } else {
+                            let after = state.topology.clone();
+                            state
+                                .history
+                                .record_transition("Move selection", drag.snapshot_before, after);
+                        }
                     }
                 }
                 if let Some((down_pos, candidates)) = state.pending_overlap_pick.take() {
@@ -1938,13 +1978,35 @@ fn place_library_item_at(
             );
         }
     } else if let Some(def) = catalog.by_id(def_id) {
-        let mut placed_id = None;
         let place_scale = state.placement_size_scale;
-        let place_variant = state.placement_variant_idx;
+        let place_variant =
+            resolve_variant_index(def_id, state.placement_variant_idx, place_scale);
+        let snapped_pos = state.topology.snap_placement_origin(
+            def_id,
+            pos,
+            rot,
+            place_variant,
+            place_scale,
+            catalog,
+        );
+        if let Err(issue) = state.topology.validate_component_placement(
+            def_id,
+            snapped_pos,
+            rot,
+            place_variant,
+            place_scale,
+            None,
+            catalog,
+        ) {
+            state.push_log(LogLevel::Warn, "PLACE", issue.message());
+            return;
+        }
+        let mut placed_id = None;
         state
             .history
             .execute(format!("Place {}", def.name), &mut state.topology, |topo| {
-                placed_id = topo.add_component_scaled(def_id, pos, rot, place_scale, catalog);
+                placed_id =
+                    topo.add_component_scaled(def_id, snapped_pos, rot, place_scale, catalog);
                 if let (Some(id), Some(vi)) = (placed_id, place_variant) {
                     if !variants_for_def(def_id).is_empty() {
                         topo.set_component_variant(id, vi, catalog);
@@ -1974,7 +2036,10 @@ fn place_library_item_at(
                 state.push_log(
                     LogLevel::Info,
                     "PLACE",
-                    format!("Placed {} at ({}, {}).", def.name, pos.x, pos.y),
+                    format!(
+                        "Placed {} at ({}, {}).",
+                        def.name, snapped_pos.x, snapped_pos.y
+                    ),
                 );
             }
         }
@@ -2691,12 +2756,23 @@ fn apply_action(
                             resolve_variant_index(def_id, cur_vi, cur_scale).unwrap_or(0) as i32;
                         let next_idx =
                             (cur_idx + dir).clamp(0, (variants.len() - 1) as i32) as usize;
+                        let mut block_err = None;
                         state.history.execute(
                             format!("Change {designator} package"),
                             &mut state.topology,
-                            |topo| topo.set_component_variant(cid, next_idx, catalog),
+                            |topo| match topo.try_set_component_variant(cid, next_idx, catalog) {
+                                Ok(changed) => changed,
+                                Err(issue) => {
+                                    block_err = Some(issue);
+                                    false
+                                }
+                            },
                         );
-                        state.sync_netlist(catalog);
+                        if let Some(issue) = block_err {
+                            state.push_log(LogLevel::Warn, "RESIZE", issue.message());
+                        } else {
+                            state.sync_netlist(catalog);
+                        }
                     } else if let Some(def) = catalog.by_id(def_id) {
                         if size_scale_bounds(def.electrical.model, def.footprint.pins.len())
                             .is_some()
@@ -2706,12 +2782,23 @@ fn apply_action(
                                 def.footprint.pins.len(),
                                 cur_scale + 0.25 * dir as f32,
                             );
+                            let mut block_err = None;
                             state.history.execute(
                                 format!("Resize {designator}"),
                                 &mut state.topology,
-                                |topo| topo.set_component_size_scale(cid, next, catalog),
+                                |topo| match topo.try_set_component_size_scale(cid, next, catalog) {
+                                    Ok(changed) => changed,
+                                    Err(issue) => {
+                                        block_err = Some(issue);
+                                        false
+                                    }
+                                },
                             );
-                            state.sync_netlist(catalog);
+                            if let Some(issue) = block_err {
+                                state.push_log(LogLevel::Warn, "RESIZE", issue.message());
+                            } else {
+                                state.sync_netlist(catalog);
+                            }
                         }
                     }
                 }
@@ -3578,6 +3665,7 @@ fn rotate_active(state: &mut AppState, catalog: &ComponentCatalog, cw: bool) {
         return;
     }
     let selected = state.selection.clone();
+    let mut blocked_issue = None;
     state
         .history
         .execute("Rotate selection", &mut state.topology, |topo| {
@@ -3587,7 +3675,14 @@ fn rotate_active(state: &mut AppState, catalog: &ComponentCatalog, cw: bool) {
                     Selectable::Component(cid) => {
                         if let Some(rot) = topo.component(*cid).map(|c| c.rotation) {
                             let next = if cw { rot.cw() } else { rot.ccw() };
-                            changed |= topo.rotate_component(*cid, next);
+                            match topo.try_rotate_component(*cid, next, catalog) {
+                                Ok(c) => changed |= c,
+                                Err(issue) => {
+                                    if blocked_issue.is_none() {
+                                        blocked_issue = Some(issue);
+                                    }
+                                }
+                            }
                         }
                     }
                     Selectable::Breadboard(bb_id) => {
@@ -3601,6 +3696,9 @@ fn rotate_active(state: &mut AppState, catalog: &ComponentCatalog, cw: bool) {
             }
             changed
         });
+    if let Some(issue) = blocked_issue {
+        state.push_log(LogLevel::Warn, "ROTATE", issue.message());
+    }
     state.sync_netlist(catalog);
 }
 
@@ -3624,11 +3722,24 @@ fn apply_size_slider_x(
         if !variants.is_empty() {
             let target_idx = ((frac * (variants.len() - 1) as f32).round() as usize)
                 .min(variants.len() - 1);
-            let changed = state.topology.set_component_variant(cid, target_idx, catalog);
-            if changed {
-                state.sync_netlist(catalog);
+            match state
+                .topology
+                .try_set_component_variant(cid, target_idx, catalog)
+            {
+                Ok(changed) => {
+                    if changed {
+                        state.sync_netlist(catalog);
+                    }
+                    return changed;
+                }
+                Err(issue) => {
+                    let msg = issue.message();
+                    if state.console_logs.last().is_none_or(|l| l.message != msg) {
+                        state.push_log(LogLevel::Warn, "RESIZE", msg);
+                    }
+                    return false;
+                }
             }
-            return changed;
         }
         let Some(def) = catalog.by_id(def_id) else {
             return false;
@@ -3639,11 +3750,24 @@ fn apply_size_slider_x(
         };
         let raw = min_s + frac * (max_s - min_s);
         let snapped = clamp_size_scale(def.electrical.model, def.footprint.pins.len(), raw);
-        let changed = state.topology.set_component_size_scale(cid, snapped, catalog);
-        if changed {
-            state.sync_netlist(catalog);
+        match state
+            .topology
+            .try_set_component_size_scale(cid, snapped, catalog)
+        {
+            Ok(changed) => {
+                if changed {
+                    state.sync_netlist(catalog);
+                }
+                changed
+            }
+            Err(issue) => {
+                let msg = issue.message();
+                if state.console_logs.last().is_none_or(|l| l.message != msg) {
+                    state.push_log(LogLevel::Warn, "RESIZE", msg);
+                }
+                false
+            }
         }
-        changed
     } else {
         let active_id = state.placement_def_id.unwrap_or(state.selected_catalog_id);
         let variants = variants_for_def(active_id);

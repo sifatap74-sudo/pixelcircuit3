@@ -45,17 +45,17 @@
 ├── assets/fonts/               # Embedded/runtime TTF fonts for SDL2_ttf
 ├── src/
 │   ├── lib.rs                  # Library crate root: `pub mod core; pub mod sim;`
-│   ├── main.rs                 # Binary entry point (~3,751 lines): SDL2 window, event loop, hit dispatch, live controls, sim step
+│   ├── main.rs                 # Binary entry point (~3,969 lines): SDL2 window, event loop, hit dispatch, live controls, drop/transform validation, sim step
 │   ├── core/                   # Headless circuit domain model & netlist compiler
 │   │   ├── mod.rs
 │   │   ├── coord.rs            # GridPos, Rotation (0/90/180/270 deg)
-│   │   ├── geometry.rs         # PinId, PhysicalFootprint, world pin coordinates & component hitboxes
+│   │   ├── geometry.rs         # PinId, PhysicalFootprint, PhysicalDimensionsMm, ShaftDimensionsMm, GridBoundsF, ResolvedFootprint (`2.54 mm` pitch)
 │   │   ├── datasheet.rs        # Part specs, tolerances, thermal ratings, REF_REGULATORS / REF_MCUS / REF_CAPACITORS
 │   │   ├── electrical.rs       # Categories (incl. `AcTransformers`), PinDomain, ParamUnit, engineering formatting/parsing, SimSupportLevel
-│   │   ├── variants.rs         # Manufacturer-accurate component variants (resistors, LEDs, caps, diodes, inductors, BJTs, MOSFETs, transformers, sensors, motors)
+│   │   ├── variants.rs         # Manufacturer-accurate variants + `resolve_component_footprint` & `fixed_dimensions_mm` (sizes, pitches, motor shafts)
 │   │   ├── catalog.rs          # 56 BUILTIN_DEFS + BENCH_POWER_SUPPLY_DEF (57 total catalog defs)
 │   │   ├── breadboard.rs       # 11 breadboard geometries (170 to 3220 tie-points) with trench isolation and continuous/split rails
-│   │   ├── topology.rs         # TopologyStore, components, variants (`variant_idx`), wires, junctions, auto hole snapping, mcu_programs
+│   │   ├── topology.rs         # TopologyStore, resolved footprints, placement/strip/3D validation, snapping, checked mutators, wires, mcu_programs
 │   │   ├── netlist.rs          # Union-Find connectivity, CircuitIsland detection, auto GND datum, diagnostics
 │   │   ├── persistence.rs      # Versioned JSON `.pxc` project save/load (hand-written parser/serializer, v1)
 │   │   └── explanations.rs     # Plain-language circuit diagnosis & component explanation generator
@@ -82,9 +82,9 @@
 │   ├── render/                 # Isometric SDL2 hardware rendering
 │   │   ├── mod.rs
 │   │   ├── iso.rs              # `IsoCamera` world<->screen projection, zoom & pan
-│   │   ├── sprites.rs          # Procedural 3D-shaded hardware sprite renderer (cylinders, domes, toroids, rotating potentiometer shaft, package-accurate variants)
+│   │   ├── sprites.rs          # Procedural 3D-shaded hardware sprites sized directly by `ResolvedFootprint` metric bounds & dynamic canvases
 │   │   ├── text_cache.rs       # `FontBank` & glyph/texture cache over `sdl2::ttf`
-│   │   └── workspace_view.rs   # Breadboard, component, wire, terminal priority hover & tooltips, LED glow, motor rotation, thermal overlay, probe drawing
+│   │   └── workspace_view.rs   # Breadboard, component, wire, continuous outline, ghost/drag conflict feedback, LED glow, motor rotation, thermal overlay
 │   └── ui/                     # Native desktop panels & floating windows
 │       ├── mod.rs
 │       ├── theme.rs            # Colors & layout constants (`TITLE_BAR_HEIGHT`, `TOOLBAR_HEIGHT`, etc.)
@@ -92,14 +92,14 @@
 │       ├── hit_map.rs          # Immediate-mode `HitMap` & `WidgetAction` dispatch table
 │       ├── controls.rs         # Interactive continuous parameter sliders & mapping helpers
 │       ├── toolbar.rs          # Custom borderless title bar, dropdown menus (`File`/`Edit`/`View`/`Simulation`), toolbar
-│       ├── library_panel.rs    # Searchable collapsible component catalog + scrollable thumb & variant selector
-│       ├── inspector_panel.rs  # Variant switcher, live value sliders & engineering-unit editor, Pinout tab, Datasheet & thermal diagnostics
+│       ├── library_panel.rs    # Searchable collapsible component catalog + scrollable thumb, variant selector & metric dimensions
+│       ├── inspector_panel.rs  # Variant switcher, Physical `mm`/hole/pitch readout, live sliders, Pinout tab, Datasheet & thermal diagnostics
 │       ├── bottom_panel.rs     # `Measurements`, `Oscilloscope`, `Arduino / MCU` (multi-line editor + serial), `Console`
 │       ├── bench_psu_dock.rs   # Built-in Lab Bench Power Supply CV/CC controls
 │       ├── multimeter_window.rs# Draggable floating DMM (`V DC`, `V AC`, `A`, `Ohm`) with Red/Black probe placement & overrange/auto-unit formatting
 │       ├── explanation_window.rs# Plain-language "Explain This Circuit" modal
 │       └── status_bar.rs       # Bottom status strip (FPS/zoom/sim status/mouse coordinates/hints)
-└── tests/                      # 19 headless integration test suites (89 integration tests + 6 main unit tests = 95 total)
+└── tests/                      # 21 headless integration test suites (97 integration tests + 9 main unit tests = 106 total)
 ```
 
 ---

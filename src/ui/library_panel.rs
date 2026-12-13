@@ -5,7 +5,7 @@ use pixelcircuit::core::electrical::{
     clamp_size_scale, size_scale_bounds, ComponentCategory, SimSupportLevel,
 };
 use pixelcircuit::core::variants::{
-    resolve_variant, resolve_variant_index, variants_for_def,
+    resolve_component_footprint, resolve_variant, resolve_variant_index, variants_for_def,
 };
 use sdl2::rect::{Point, Rect};
 use sdl2::render::WindowCanvas;
@@ -301,21 +301,44 @@ pub fn render_library_panel(
         size_rect.y() + 5,
         frame,
     )?;
+    let resolved_preview = active_def.map(|def| {
+        resolve_component_footprint(
+            def.id,
+            def.footprint,
+            active_variant_idx,
+            effective_scale,
+        )
+    });
     let (badge_lbl, badge_col, sub_lbl) = if let Some(v) = active_variant {
-        (v.code.to_string(), ACCENT_CYAN, v.label.to_string())
-    } else if size_bounds.is_some() {
+        let h_cnt = resolved_preview.as_ref().map_or(0, |r| r.hole_count());
+        let d = v.dimensions_mm;
         (
-            format!("{effective_scale:.2}x"),
+            format!("{} ({}h)", v.code, h_cnt),
             ACCENT_CYAN,
-            format!("Scaled footprint ({effective_scale:.2}x)"),
+            format!("{:.1}x{:.1}x{:.1}mm | {}", d.body_length_mm, d.body_width_mm, d.body_height_mm, v.label),
+        )
+    } else if size_bounds.is_some() {
+        let h_cnt = resolved_preview.as_ref().map_or(0, |r| r.hole_count());
+        (
+            format!("{effective_scale:.2}x ({}h)", h_cnt),
+            ACCENT_CYAN,
+            resolved_preview.as_ref().map_or_else(
+                || format!("Scaled footprint ({effective_scale:.2}x)"),
+                |r| r.dimensions_mm.summary_mm(),
+            ),
         )
     } else {
         (
-            "Fixed".to_string(),
+            resolved_preview
+                .as_ref()
+                .map_or("Fixed".to_string(), |r| format!("Fixed ({}h)", r.hole_count())),
             TEXT_MUTED,
-            active_def.map_or("Standard datasheet package".to_string(), |d| {
-                d.datasheet.identity.part_number.to_string()
-            }),
+            resolved_preview.as_ref().map_or_else(
+                || active_def.map_or("Standard datasheet package".to_string(), |d| {
+                    d.datasheet.identity.part_number.to_string()
+                }),
+                |r| r.dimensions_mm.summary_mm(),
+            ),
         )
     };
     let (slw, _) = text_cache.measure(fonts, FontRole::MonoBold, 10, &badge_lbl)?;

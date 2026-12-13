@@ -5,9 +5,13 @@ use pixelcircuit::core::electrical::{
     clamp_size_scale, compute_component_stress_thermal_for_variant, effective_thermal_ratings,
     ElectricalModelKind, PinDomain, StressLevel, TransducerKind,
 };
-use pixelcircuit::core::variants::resolve_variant;
+use pixelcircuit::core::geometry::GridBoundsF;
 use pixelcircuit::core::topology::{
-    BreadboardHoleRef, ComponentId, ComponentInstance, Endpoint, TerminalRef, WireId,
+    resolve_component_footprint_for, BreadboardHoleRef, ComponentId, ComponentInstance, Endpoint,
+    TerminalRef, WireId,
+};
+use pixelcircuit::core::variants::{
+    resolve_component_footprint, resolve_variant, resolve_variant_index,
 };
 use pixelcircuit::sim::optics::{component_forward_dir, component_world_center};
 use sdl2::pixels::Color;
@@ -214,11 +218,19 @@ pub fn render_workspace(
             viewport.height(),
         );
 
+        let resolved = resolve_component_footprint(
+            comp.def_id,
+            def.footprint,
+            comp.variant_index,
+            comp.size_scale,
+        );
+
         sprites.draw_component(
             canvas,
             def,
             comp.origin,
             comp.rotation,
+            comp.variant_index,
             comp.size_scale,
             variant,
             fault_state,
@@ -227,15 +239,13 @@ pub fn render_workspace(
             255,
         )?;
 
-        let bounds =
-            def.footprint
-                .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
+        let body_bounds = resolved.world_body_bounds_f(comp.origin, comp.rotation);
+        let total_bounds = resolved.world_total_bounds_f(comp.origin, comp.rotation);
 
         // Subtle ambient light pool when an LED is energized by real simulated current
         if let ElectricalModelKind::Led(led_color) = def.electrical.model {
             if led_brightness > 0.02 {
-                let cx = (bounds.min_x + bounds.max_x) as f32 * 0.5;
-                let cy = (bounds.min_y + bounds.max_y) as f32 * 0.5;
+                let (cx, cy) = body_bounds.center();
                 let (lx, ly) = camera.world_to_screen(cx, cy, viewport);
                 let (lr, lg, lb) = led_color.rgba();
                 let rad = ((12.0 + led_brightness.min(1.3) * 11.0) * camera.zoom.clamp(0.7, 1.5)) as i32;
@@ -250,10 +260,7 @@ pub fn render_workspace(
 
         // Terminal pads / floating warnings / hover highlights
         let picking_probe = state.floating_dmm.picking_probe.is_some();
-        for pin in def
-            .footprint
-            .world_pins_scaled(comp.origin, comp.rotation, comp.size_scale)
-        {
+        for pin in resolved.world_pins(comp.origin, comp.rotation) {
             let term = TerminalRef::new(comp.id, pin.id);
             let (px, py_base) = camera.world_to_screen(pin.pos.x as f32, pin.pos.y as f32, viewport);
             let py = py_base - lift_px;
@@ -284,12 +291,37 @@ pub fn render_workspace(
             }
         }
 
-        if fault_state == 2 {
-            draw_iso_bounds_outline(canvas, bounds, viewport, camera, lift_z, ACCENT_RED)?;
+        let drag_invalid = state.move_drag.is_some()
+            && state.is_selected(Selectable::Component(comp.id))
+            && {
+                let drag_ids: Vec<ComponentId> = state
+                    .selection
+                    .iter()
+                    .filter_map(|s| match s {
+                        Selectable::Component(cid) => Some(*cid),
+                        _ => None,
+                    })
+                    .collect();
+                state
+                    .topology
+                    .validate_component_placement_ignoring(
+                        comp.def_id,
+                        comp.origin,
+                        comp.rotation,
+                        comp.variant_index,
+                        comp.size_scale,
+                        &drag_ids,
+                        catalog,
+                    )
+                    .is_err()
+            };
+
+        if fault_state == 2 || drag_invalid {
+            draw_iso_bounds_outline_f(canvas, total_bounds, viewport, camera, lift_z, ACCENT_RED)?;
         } else if fault_state == 1 {
-            draw_iso_bounds_outline(
+            draw_iso_bounds_outline_f(
                 canvas,
-                bounds,
+                total_bounds,
                 viewport,
                 camera,
                 lift_z,
@@ -297,7 +329,16 @@ pub fn render_workspace(
             )?;
         }
         if state.is_selected(Selectable::Component(comp.id)) {
-            draw_iso_bounds_outline(canvas, bounds, viewport, camera, lift_z, ACCENT_CYAN)?;
+            if !drag_invalid {
+                draw_iso_bounds_outline_f(
+                    canvas,
+                    total_bounds,
+                    viewport,
+                    camera,
+                    lift_z,
+                    ACCENT_CYAN,
+                )?;
+            }
             draw_selected_optical_or_motion_cone(
                 canvas,
                 viewport,
@@ -311,7 +352,7 @@ pub fn render_workspace(
         }
         if comp.locked {
             let (lx, ly) =
-                camera.world_to_screen(bounds.min_x as f32, bounds.min_y as f32, viewport);
+                camera.world_to_screen(total_bounds.min_x, total_bounds.min_y, viewport);
             draw_padlock_glyph(canvas, lx - 12, ly - lift_px - 18, ACCENT_AMBER)?;
         }
 
@@ -339,11 +380,10 @@ pub fn render_workspace(
                     None
                 }
             }) {
-                let cx = (bounds.min_x + bounds.max_x) as f32 * 0.5;
-                let cy = (bounds.min_y + bounds.max_y) as f32 * 0.5;
+                let (cx, cy) = total_bounds.center();
                 let (scx, scy) = camera.world_to_screen(cx, cy, viewport);
-                let top_h = if def.footprint.body_height_px > 24 {
-                    def.footprint.body_height_px as f32 * comp.size_scale.clamp(0.75, 1.65) + 6.0
+                let top_h = if resolved.body_height_px > 24 {
+                    resolved.body_height_px as f32 + 6.0
                 } else {
                     28.0
                 };
@@ -510,6 +550,7 @@ pub fn render_workspace(
 
     // 6. Render ghost placement preview when placing or dragging a component from drawer.
     let active_place_id = state.placement_def_id.or(state.catalog_drag);
+    let mut active_place_issue: Option<String> = None;
     if let Some(def_id) = active_place_id {
         if viewport.contains_point(state.cursor_pos) {
             if let Some(def) = catalog.by_id(def_id) {
@@ -524,31 +565,54 @@ pub fn render_workspace(
                         145,
                     )?;
                 } else {
-                    let raw_ghost_scale = resolve_variant(
+                    let ghost_vi = resolve_variant_index(
                         def_id,
                         state.placement_variant_idx,
                         state.placement_size_scale,
-                    )
-                    .map_or(state.placement_size_scale, |v| v.size_scale);
+                    );
+                    let raw_ghost_scale =
+                        resolve_variant(def_id, ghost_vi, state.placement_size_scale)
+                            .map_or(state.placement_size_scale, |v| v.size_scale);
                     let ghost_scale = clamp_size_scale(
                         def.electrical.model,
                         def.footprint.pins.len(),
                         raw_ghost_scale,
                     );
-                    let on_bb = def
-                        .footprint
-                        .world_pins_scaled(
-                            state.cursor_grid,
-                            state.placement_rotation,
-                            ghost_scale,
-                        )
+                    let snapped_origin = state.topology.snap_placement_origin(
+                        def_id,
+                        state.cursor_grid,
+                        state.placement_rotation,
+                        ghost_vi,
+                        ghost_scale,
+                        catalog,
+                    );
+                    let placement_res = state.topology.validate_component_placement(
+                        def_id,
+                        snapped_origin,
+                        state.placement_rotation,
+                        ghost_vi,
+                        ghost_scale,
+                        None,
+                        catalog,
+                    );
+                    let is_valid = placement_res.is_ok();
+                    if let Err(issue) = placement_res {
+                        active_place_issue = Some(issue.message());
+                    }
+
+                    let resolved_ghost = resolve_component_footprint(
+                        def_id,
+                        def.footprint,
+                        ghost_vi,
+                        ghost_scale,
+                    );
+                    let ghost_pins =
+                        resolved_ghost.world_pins(snapped_origin, state.placement_rotation);
+                    let on_bb = ghost_pins
                         .iter()
                         .any(|p| state.topology.find_breadboard_hole_at(p.pos).is_some());
-                    let lift = if on_bb {
-                        (BREADBOARD_SURFACE_Z * camera.zoom).round() as i32
-                    } else {
-                        0
-                    };
+                    let lift_z = if on_bb { BREADBOARD_SURFACE_Z } else { 0.0 };
+                    let lift = (lift_z * camera.zoom).round() as i32;
                     let ghost_vp =
                         Rect::new(viewport.x(), viewport.y() - lift, viewport.width(), viewport.height());
                     let default_params: Vec<(&'static str, f64)> = def
@@ -561,25 +625,41 @@ pub fn render_workspace(
                     sprites.draw_component(
                         canvas,
                         def,
-                        state.cursor_grid,
+                        snapped_origin,
                         state.placement_rotation,
+                        ghost_vi,
                         ghost_scale,
                         variant,
                         0,
                         ghost_vp,
                         camera,
-                        155,
+                        if is_valid { 165 } else { 110 },
                     )?;
 
-                    for pin in def.footprint.world_pins_scaled(
-                        state.cursor_grid,
-                        state.placement_rotation,
-                        ghost_scale,
-                    ) {
+                    if !is_valid {
+                        let gb = resolved_ghost
+                            .world_total_bounds_f(snapped_origin, state.placement_rotation);
+                        draw_iso_bounds_outline_f(
+                            canvas,
+                            gb,
+                            viewport,
+                            camera,
+                            lift_z,
+                            ACCENT_RED,
+                        )?;
+                    }
+
+                    for pin in ghost_pins {
                         let (px, py) =
                             camera.world_to_screen(pin.pos.x as f32, pin.pos.y as f32, viewport);
                         let snapped = state.topology.find_breadboard_hole_at(pin.pos).is_some();
-                        let col = if snapped { ACCENT_GREEN } else { ACCENT_CYAN };
+                        let col = if !is_valid {
+                            ACCENT_RED
+                        } else if snapped {
+                            ACCENT_GREEN
+                        } else {
+                            ACCENT_CYAN
+                        };
                         theme::draw_rect_color(canvas, Rect::new(px - 4, py - lift - 4, 9, 9), col)?;
                     }
                 }
@@ -606,11 +686,20 @@ pub fn render_workspace(
         }
     } else if let Some(def_id) = active_place_id {
         let name = catalog.by_id(def_id).map_or(def_id, |d| d.name);
-        format!(
-            "Place: {} ({} deg)  |  Click/Drop to place, X/R to rotate, Esc to cancel",
-            name,
-            state.placement_rotation.degrees()
-        )
+        if let Some(msg) = active_place_issue {
+            format!(
+                "Place: {} ({} deg)  |  BLOCKED: {}",
+                name,
+                state.placement_rotation.degrees(),
+                msg
+            )
+        } else {
+            format!(
+                "Place: {} ({} deg)  |  Click/Drop to place, X/R to rotate, Esc to cancel",
+                name,
+                state.placement_rotation.degrees()
+            )
+        }
     } else if state.wire_draft.is_some() {
         format!(
             "Routing {} wire  |  Click grid to bend, click terminal/hole/wire to finish, Esc to cancel",
@@ -725,8 +814,8 @@ pub fn breadboard_kind_for_def(def_id: &str) -> Option<pixelcircuit::core::bread
 
 pub fn component_z_lift(comp_id: ComponentId, state: &AppState, catalog: &ComponentCatalog) -> f32 {
     if let Some(comp) = state.topology.component(comp_id) {
-        if let Some(def) = catalog.by_id(comp.def_id) {
-            for pin in def.footprint.pins {
+        if let Some(resolved) = resolve_component_footprint_for(comp, catalog) {
+            for pin in resolved.world_pins(comp.origin, comp.rotation) {
                 if state
                     .netlist
                     .inserted_into
@@ -734,15 +823,8 @@ pub fn component_z_lift(comp_id: ComponentId, state: &AppState, catalog: &Compon
                 {
                     return BREADBOARD_SURFACE_Z;
                 }
-                if let Some(wpos) = def.footprint.world_pin_pos_scaled(
-                    comp.origin,
-                    comp.rotation,
-                    comp.size_scale,
-                    pin.id,
-                ) {
-                    if state.topology.find_breadboard_hole_at(wpos).is_some() {
-                        return BREADBOARD_SURFACE_Z;
-                    }
+                if state.topology.find_breadboard_hole_at(pin.pos).is_some() {
+                    return BREADBOARD_SURFACE_Z;
                 }
             }
         }
@@ -833,11 +915,29 @@ fn draw_iso_bounds_outline(
     z_lift: f32,
     color: Color,
 ) -> Result<(), String> {
+    draw_iso_bounds_outline_f(
+        canvas,
+        GridBoundsF::from_grid_rect(bounds, 0.55),
+        viewport,
+        camera,
+        z_lift,
+        color,
+    )
+}
+
+fn draw_iso_bounds_outline_f(
+    canvas: &mut WindowCanvas,
+    bounds: GridBoundsF,
+    viewport: Rect,
+    camera: &IsoCamera,
+    z_lift: f32,
+    color: Color,
+) -> Result<(), String> {
     let lift_px = (z_lift * camera.zoom).round() as i32;
-    let x0 = bounds.min_x as f32 - 0.55;
-    let y0 = bounds.min_y as f32 - 0.55;
-    let x1 = bounds.max_x as f32 + 0.55;
-    let y1 = bounds.max_y as f32 + 0.55;
+    let x0 = bounds.min_x - 0.15;
+    let y0 = bounds.min_y - 0.15;
+    let x1 = bounds.max_x + 0.15;
+    let y1 = bounds.max_y + 0.15;
     let p0 = camera.world_to_screen(x0, y0, viewport);
     let p1 = camera.world_to_screen(x1, y0, viewport);
     let p2 = camera.world_to_screen(x1, y1, viewport);
@@ -904,14 +1004,11 @@ pub fn hit_test_terminal(
     let max_r2 = (base_radius * camera.zoom.clamp(0.8, 1.8)).powi(2) as i32;
     let mut best: Option<(i32, TerminalRef)> = None;
     for comp in state.topology.components().iter().rev() {
-        let Some(def) = catalog.by_id(comp.def_id) else {
+        let Some(resolved) = resolve_component_footprint_for(comp, catalog) else {
             continue;
         };
         let lift_px = (component_z_lift(comp.id, state, catalog) * camera.zoom).round() as i32;
-        for pin in def
-            .footprint
-            .world_pins_scaled(comp.origin, comp.rotation, comp.size_scale)
-        {
+        for pin in resolved.world_pins(comp.origin, comp.rotation) {
             let (px, py) = camera.world_to_screen(pin.pos.x as f32, pin.pos.y as f32, viewport);
             let dx = sx - px;
             let dy = sy - (py - lift_px);
@@ -1009,29 +1106,34 @@ pub fn hit_test_components_all(
         let Some(def) = catalog.by_id(comp.def_id) else {
             continue;
         };
+        let resolved = resolve_component_footprint(
+            comp.def_id,
+            def.footprint,
+            comp.variant_index,
+            comp.size_scale,
+        );
         let lift_px = (component_z_lift(comp.id, state, catalog) * camera.zoom).round() as i32;
         let (gx, gy) =
             camera.screen_to_world_f(sx, sy + lift_px + (8.0 * camera.zoom) as i32, viewport);
-        let bounds =
-            def.footprint
-                .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
-        let in_footprint = gx >= bounds.min_x as f32 - 0.65
-            && gx <= bounds.max_x as f32 + 0.65
-            && gy >= bounds.min_y as f32 - 0.65
-            && gy <= bounds.max_y as f32 + 0.65;
+        let bounds = resolved.world_total_bounds_f(comp.origin, comp.rotation);
+        let in_footprint = gx >= bounds.min_x - 0.25
+            && gx <= bounds.max_x + 0.25
+            && gy >= bounds.min_y - 0.25
+            && gy <= bounds.max_y + 0.25;
 
         if in_footprint {
             hits.push(comp.id);
             continue;
         }
-        if def.electrical.model == ElectricalModelKind::DcMotor {
-            let sz = comp.size_scale.clamp(0.75, 1.65);
-            let cx = (bounds.min_x + bounds.max_x) as f32 * 0.5;
-            let cy = (bounds.min_y + bounds.max_y) as f32 * 0.5;
-            for (z_probe, half_span) in [(16.0, 0.72), (26.0, 0.68), (36.0, 0.42)] {
-                let z_off = (z_probe * sz * camera.zoom).round() as i32;
+        if resolved.body_height_px > 20 {
+            let h_f = resolved.body_height_px as f32;
+            let (cx, cy) = bounds.center();
+            let half_x = (bounds.width() * 0.5).max(0.5);
+            let half_y = (bounds.height() * 0.5).max(0.5);
+            for frac in [0.4_f32, 0.7_f32, 0.95_f32] {
+                let z_off = (h_f * frac * camera.zoom).round() as i32;
                 let (ugx, ugy) = camera.screen_to_world_f(sx, sy + lift_px + z_off, viewport);
-                if (ugx - cx).abs() <= half_span && (ugy - cy).abs() <= half_span {
+                if (ugx - cx).abs() <= half_x && (ugy - cy).abs() <= half_y {
                     hits.push(comp.id);
                     break;
                 }
@@ -1085,12 +1187,9 @@ pub fn collect_marquee_selection(
 ) -> Vec<Selectable> {
     let mut out = Vec::new();
     for comp in state.topology.components() {
-        if let Some(def) = catalog.by_id(comp.def_id) {
-            let b = def
-                .footprint
-                .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
-            let cx = (b.min_x + b.max_x) as f32 * 0.5;
-            let cy = (b.min_y + b.max_y) as f32 * 0.5;
+        if let Some(resolved) = resolve_component_footprint_for(comp, catalog) {
+            let b = resolved.world_total_bounds_f(comp.origin, comp.rotation);
+            let (cx, cy) = b.center();
             let lift_px = (component_z_lift(comp.id, state, catalog) * camera.zoom).round() as i32;
             let (sx, sy) = camera.world_to_screen(cx, cy, viewport);
             if rect.contains_point((sx, sy - lift_px)) {

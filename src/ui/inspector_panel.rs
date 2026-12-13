@@ -8,7 +8,9 @@ use pixelcircuit::core::electrical::{
     StressLevel, TransducerKind,
 };
 use pixelcircuit::core::topology::{TerminalRef, WireColor};
-use pixelcircuit::core::variants::{resolve_variant, resolve_variant_index, variants_for_def};
+use pixelcircuit::core::variants::{
+    resolve_component_footprint, resolve_variant, resolve_variant_index, variants_for_def,
+};
 use pixelcircuit::sim::avr::{UnoPowerSource, UnoR3Runtime, UnoRunMode, UNO_BOD_VOLTS};
 use sdl2::pixels::Color;
 use sdl2::rect::{Point, Rect};
@@ -1102,6 +1104,55 @@ fn render_component_inspector(
         y += 32;
     }
 
+    // Physical dimensions, shaft geometry & breadboard hole count summary
+    {
+        let resolved_phys = resolve_component_footprint(
+            comp.def_id,
+            def.footprint,
+            comp.variant_index,
+            comp.size_scale,
+        );
+        let dims = resolved_phys.dimensions_mm;
+        let phys_r = Rect::new(x, y, inner_w, 34);
+        theme::draw_panel_frame(canvas, phys_r, BG_SURFACE, BORDER_SUBTLE)?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::UiRegular,
+            10,
+            TEXT_SECONDARY,
+            "Physical",
+            phys_r.x() + 8,
+            phys_r.y() + 4,
+            frame,
+        )?;
+        let holes_badge = format!("{} hole(s) | {:.2}mm", resolved_phys.hole_count(), dims.pin_pitch_mm);
+        let (hw, _) = text_cache.measure(fonts, FontRole::MonoBold, 10, &holes_badge)?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::MonoBold,
+            10,
+            ACCENT_CYAN,
+            &holes_badge,
+            phys_r.x() + phys_r.width() as i32 - hw as i32 - 8,
+            phys_r.y() + 4,
+            frame,
+        )?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::MonoRegular,
+            10,
+            TEXT_PRIMARY,
+            &dims.summary_mm(),
+            phys_r.x() + 8,
+            phys_r.y() + 18,
+            frame,
+        )?;
+        y += 40;
+    }
+
     // Live electrical measurements, stress rating & damage card
     if support == SimSupportLevel::Unsupported {
         let warn_r = Rect::new(x, y, inner_w, 42);
@@ -2085,7 +2136,13 @@ fn render_component_inspector(
             }
         }
         InspectorTab::Pinout => {
-            let wpins = def.footprint.world_pins_scaled(comp.origin, comp.rotation, comp.size_scale);
+            let resolved_pins = resolve_component_footprint(
+                comp.def_id,
+                def.footprint,
+                comp.variant_index,
+                comp.size_scale,
+            );
+            let wpins = resolved_pins.world_pins(comp.origin, comp.rotation);
             for wp in wpins {
                 let row = Rect::new(x, y, inner_w, 36);
                 theme::draw_panel_frame(canvas, row, BG_SURFACE, BORDER_SUBTLE)?;
