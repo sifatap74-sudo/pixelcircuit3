@@ -16,6 +16,9 @@ use pixelcircuit::core::persistence::{load_project_from_file, save_project_to_fi
 use pixelcircuit::core::topology::{
     ComponentId, Endpoint, PersistedMcuProgram, TopologyStore, WireColor,
 };
+use pixelcircuit::core::variants::{
+    default_variant_index, resolve_variant, resolve_variant_index, variants_for_def,
+};
 use pixelcircuit::sim::avr::{examples::ARDUINO_EXAMPLES, UnoR3Runtime, UnoRunMode};
 use pixelcircuit::sim::dc::measure_equivalent_resistance;
 use pixelcircuit::sim::linear::SimError;
@@ -26,30 +29,37 @@ use sdl2::keyboard::Keycode;
 use sdl2::mouse::{Cursor, MouseButton, SystemCursor};
 use sdl2::rect::Rect;
 use sdl2::render::BlendMode;
-use sdl2::video::WindowPos;
 
 use crate::app::commands::Selectable;
 use crate::app::sketch_editor;
 use crate::app::state::{
-    AppState, BottomTab, LogLevel, MoveDragState, MultimeterMode, ParamTextEdit, ProbePolarity,
-    SimStatus, SizeSliderDragState, SplitterKind, ToolMode, TopMenu, UnoTextField, WidgetId,
-    WireDraft,
+    AppState, BottomTab, LibraryScrollDragState, LogLevel, MoveDragState, MultimeterMode,
+    OverlapSelectionMenu, ParamTextEdit, ProbePolarity, SimStatus, SizeSliderDragState,
+    SplitterKind, ToolMode, TopMenu, UnoTextField, ValueSliderDragState, WidgetId, WireDraft,
 };
 use crate::render::iso::IsoCamera;
 use crate::render::sprites::SpriteCache;
 use crate::render::text_cache::{FontBank, FontRole, TextCache};
 use crate::render::workspace_view::{
     breadboard_kind_for_def, collect_marquee_selection, hit_test_breadboard,
-    hit_test_breadboard_hole, hit_test_component, hit_test_terminal, hit_test_wire,
-    render_workspace,
+    hit_test_breadboard_hole, hit_test_component, hit_test_components_all, hit_test_terminal,
+    hit_test_wire, render_workspace,
 };
-use crate::ui::bench_psu_dock::render_bench_psu_dock;
+use crate::ui::bench_psu_dock::{
+    render_bench_psu_dock, PSU_MAX_AMPS, PSU_MAX_VOLTS, PSU_MIN_AMPS,
+};
 use crate::ui::bottom_panel::{render_bottom_panel, uno_editor_layout};
+use crate::ui::controls::{
+    param_slider_scale, slider_frac_to_value, smart_step_value, SliderScale, ValueSliderTarget,
+};
 use crate::ui::explanation_window::{explanation_modal_rect, render_explanation_window};
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::inspector_panel::render_inspector_panel;
 use crate::ui::layout::WorkspaceLayout;
-use crate::ui::library_panel::render_library_panel;
+use crate::ui::library_panel::{
+    library_content_height, library_list_rect, library_max_scroll, library_scrollbar_geometry,
+    render_library_panel,
+};
 use crate::ui::multimeter_window::render_floating_multimeter;
 use crate::ui::status_bar::render_status_bar;
 use crate::ui::theme::{self, BORDER_STRONG, SPLITTER_HOVER};
@@ -59,7 +69,6 @@ struct CursorBank {
     arrow: Cursor,
     size_we: Cursor,
     size_ns: Cursor,
-    size_nwse: Cursor,
     hand: Cursor,
     ibeam: Cursor,
     size_all: Cursor,
@@ -71,7 +80,6 @@ impl CursorBank {
             arrow: Cursor::from_system(SystemCursor::Arrow)?,
             size_we: Cursor::from_system(SystemCursor::SizeWE)?,
             size_ns: Cursor::from_system(SystemCursor::SizeNS)?,
-            size_nwse: Cursor::from_system(SystemCursor::SizeNWSE)?,
             hand: Cursor::from_system(SystemCursor::Hand)?,
             ibeam: Cursor::from_system(SystemCursor::IBeam)?,
             size_all: Cursor::from_system(SystemCursor::SizeAll)?,
@@ -83,7 +91,6 @@ impl CursorBank {
             ActiveCursor::Arrow => self.arrow.set(),
             ActiveCursor::SizeWE => self.size_we.set(),
             ActiveCursor::SizeNS => self.size_ns.set(),
-            ActiveCursor::SizeNWSE => self.size_nwse.set(),
             ActiveCursor::Hand => self.hand.set(),
             ActiveCursor::IBeam => self.ibeam.set(),
             ActiveCursor::SizeAll => self.size_all.set(),
@@ -96,7 +103,6 @@ enum ActiveCursor {
     Arrow,
     SizeWE,
     SizeNS,
-    SizeNWSE,
     Hand,
     IBeam,
     SizeAll,
@@ -116,7 +122,6 @@ fn main() -> Result<(), String> {
     let mut window = video
         .window("PixelCircuit — Native Electronics Laboratory", 1360, 840)
         .position_centered()
-        .borderless()
         .resizable()
         .allow_highdpi()
         .build()
@@ -253,10 +258,11 @@ fn main() -> Result<(), String> {
 
         let desired_cursor = if state.panning_canvas || state.floating_dmm.drag_offset.is_some() {
             ActiveCursor::SizeAll
-        } else if state.dragging_size_slider.is_some() {
+        } else if state.dragging_size_slider.is_some()
+            || state.dragging_value_slider.is_some()
+            || state.dragging_library_scroll.is_some()
+        {
             ActiveCursor::Hand
-        } else if state.window_resize_start.is_some() {
-            ActiveCursor::SizeNWSE
         } else if let Some(sp) = state.dragging_splitter {
             match sp {
                 SplitterKind::Left | SplitterKind::Right => ActiveCursor::SizeWE,
@@ -268,12 +274,10 @@ fn main() -> Result<(), String> {
                     ActiveCursor::SizeWE
                 }
                 Some(WidgetId::Splitter(SplitterKind::Bottom)) => ActiveCursor::SizeNS,
-                Some(WidgetId::WindowResizeGrip) => ActiveCursor::SizeNWSE,
                 Some(WidgetId::MultimeterDragBar) => ActiveCursor::SizeAll,
                 Some(
                     WidgetId::SearchBox | WidgetId::ParamEditBox(_) | WidgetId::UnoTextInput(_),
                 ) => ActiveCursor::IBeam,
-                Some(WidgetId::TitleBarDrag) => ActiveCursor::Arrow,
                 Some(_) => ActiveCursor::Hand,
                 None => {
                     if layout.center_workspace.contains_point((mx, my))
@@ -308,6 +312,13 @@ fn main() -> Result<(), String> {
             state.bottom_height,
             state.drawer_open,
         );
+        let max_lib_scroll = library_max_scroll(
+            layout.left_panel,
+            &catalog,
+            &state.search_query,
+            &state.collapsed_categories,
+        );
+        state.library_scroll = state.library_scroll.clamp(0, max_lib_scroll);
 
         hit_map.clear();
         canvas.set_draw_color(theme::BG_CANVAS);
@@ -414,6 +425,18 @@ fn main() -> Result<(), String> {
             frame,
         )?;
 
+        render_overlap_menu(
+            &mut canvas,
+            win_w,
+            win_h,
+            &state,
+            &catalog,
+            &mut hit_map,
+            &mut fonts,
+            &mut text_cache,
+            frame,
+        )?;
+
         render_explanation_window(
             &mut canvas,
             win_w,
@@ -437,6 +460,144 @@ fn main() -> Result<(), String> {
         )?;
 
         canvas.present();
+    }
+
+    Ok(())
+}
+
+fn refresh_workspace_hover(
+    x: i32,
+    y: i32,
+    viewport: Rect,
+    camera: &IsoCamera,
+    state: &mut AppState,
+    catalog: &ComponentCatalog,
+) {
+    if !viewport.contains_point((x, y)) {
+        state.hovered_terminal = None;
+        state.hovered_hole = None;
+        state.hovered_wire = None;
+        return;
+    }
+    state.cursor_grid = camera.screen_to_grid(x, y, viewport);
+    state.hovered_terminal = hit_test_terminal(x, y, viewport, camera, state, catalog);
+    state.hovered_hole = if state.hovered_terminal.is_none() {
+        hit_test_breadboard_hole(x, y, viewport, camera, state)
+    } else {
+        None
+    };
+    state.hovered_wire = if state.hovered_terminal.is_none() && state.hovered_hole.is_none() {
+        hit_test_wire(x, y, viewport, camera, state, catalog).map(|(w, _)| w)
+    } else {
+        None
+    };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_overlap_menu(
+    canvas: &mut sdl2::render::WindowCanvas,
+    win_w: u32,
+    win_h: u32,
+    state: &AppState,
+    catalog: &ComponentCatalog,
+    hit_map: &mut HitMap,
+    fonts: &mut FontBank<'_>,
+    text_cache: &mut TextCache<'_>,
+    frame: u64,
+) -> Result<(), String> {
+    let Some(ref menu) = state.overlap_menu else {
+        return Ok(());
+    };
+    let entries: Vec<(ComponentId, String)> = menu
+        .candidates
+        .iter()
+        .filter_map(|&cid| {
+            let comp = state.topology.component(cid)?;
+            let name = catalog
+                .by_id(comp.def_id)
+                .map_or(comp.def_id, |d| d.name);
+            Some((cid, format!("{} - {}", comp.designator, name)))
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    let row_h = 24;
+    let header_h = 22;
+    let menu_w = 246i32;
+    let menu_h = header_h + (entries.len() as i32) * row_h + 6;
+    let max_x = (win_w as i32 - menu_w - 8).max(8);
+    let max_y = (win_h as i32 - menu_h - 8).max(8);
+    let x = menu.screen_pos.0.clamp(8, max_x);
+    let y = menu.screen_pos.1.clamp(8, max_y);
+    let popup_rect = Rect::new(x, y, menu_w as u32, menu_h as u32);
+
+    theme::draw_panel_frame(canvas, popup_rect, theme::BG_DROPDOWN, theme::BORDER_STRONG)?;
+    theme::fill_rect_color(
+        canvas,
+        Rect::new(x + 1, y + 1, (menu_w - 2) as u32, header_h as u32),
+        theme::BG_PANEL_HEADER,
+    )?;
+    text_cache.draw(
+        canvas,
+        fonts,
+        FontRole::UiBold,
+        11,
+        theme::TEXT_SECONDARY,
+        "Select Overlapping Component",
+        x + 8,
+        y + 4,
+        frame,
+    )?;
+
+    let mut ry = y + header_h + 3;
+    for (idx, (cid, label)) in entries.into_iter().enumerate() {
+        let wid = WidgetId::OverlapMenuItem(idx);
+        let row_r = Rect::new(x + 4, ry, (menu_w - 8) as u32, (row_h - 2) as u32);
+        let hovered = state.hovered_widget == Some(wid);
+        let selected = state.is_selected(Selectable::Component(cid));
+        if hovered || selected {
+            theme::fill_rect_color(
+                canvas,
+                row_r,
+                if hovered {
+                    theme::BG_SELECTED_HOVER
+                } else {
+                    theme::BG_SELECTED
+                },
+            )?;
+            theme::draw_rect_color(
+                canvas,
+                row_r,
+                if selected {
+                    theme::ACCENT_CYAN
+                } else {
+                    theme::BORDER_FOCUS
+                },
+            )?;
+        }
+        text_cache.draw(
+            canvas,
+            fonts,
+            if selected {
+                FontRole::UiBold
+            } else {
+                FontRole::UiRegular
+            },
+            11,
+            if selected || hovered {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_SECONDARY
+            },
+            &label,
+            row_r.x() + 7,
+            row_r.y() + 4,
+            frame,
+        )?;
+        hit_map.push(row_r, wid, WidgetAction::SelectOverlapComponent(cid));
+        ry += row_h;
     }
 
     Ok(())
@@ -660,24 +821,54 @@ fn handle_event(
         } => {
             state.should_quit = true;
         }
+        Event::Window {
+            win_event: WindowEvent::Maximized,
+            ..
+        } => {
+            state.window_maximized = true;
+        }
+        Event::Window {
+            win_event: WindowEvent::Restored,
+            ..
+        } => {
+            state.window_maximized = false;
+        }
+        Event::Window {
+            win_event: WindowEvent::FocusLost,
+            ..
+        } => {
+            if let Some(btn_id) = state.pressed_momentary_button.take() {
+                state.topology.set_component_param(btn_id, "closed", 0.0);
+                if state.sim_status == SimStatus::Running || state.transient.last_solution.is_some()
+                {
+                    run_sim_step(state, catalog, 0.001, 0.0, false);
+                }
+            }
+        }
         Event::MouseMotion { x, y, .. } => {
             state.cursor_pos = (x, y);
 
-            if let Some((drag_rx, drag_ry)) = state.window_drag_start {
-                if !state.window_maximized {
-                    let (wx, wy) = canvas.window().position();
-                    canvas.window_mut().set_position(
-                        WindowPos::Positioned(wx + (x - drag_rx)),
-                        WindowPos::Positioned(wy + (y - drag_ry)),
-                    );
-                }
+            if let Some(ref sb) = state.dragging_library_scroll {
+                let travel = (sb.track_h - sb.thumb_h).max(1) as f32;
+                let thumb_top = (y - sb.grab_offset_y) - sb.track_y;
+                let frac = (thumb_top as f32 / travel).clamp(0.0, 1.0);
+                state.library_scroll = (frac * sb.max_scroll as f32).round() as i32;
                 return;
             }
 
-            if let Some((sx, sy, sw, sh)) = state.window_resize_start {
-                let new_w = (sw as i32 + (x - sx)).max(760) as u32;
-                let new_h = (sh as i32 + (y - sy)).max(520) as u32;
-                let _ = canvas.window_mut().set_size(new_w, new_h);
+            if let Some(mut vs) = state.dragging_value_slider.take() {
+                if apply_value_slider_x(
+                    vs.target,
+                    vs.component_id,
+                    vs.track_x,
+                    vs.track_w,
+                    x,
+                    state,
+                    catalog,
+                ) {
+                    vs.changed = true;
+                }
+                state.dragging_value_slider = Some(vs);
                 return;
             }
 
@@ -730,21 +921,7 @@ fn handle_event(
                 camera.pan_y += dy as f32;
                 state.last_pan_cursor = (x, y);
             } else if layout.center_workspace.contains_point((x, y)) {
-                state.cursor_grid = camera.screen_to_grid(x, y, layout.center_workspace);
-                state.hovered_terminal =
-                    hit_test_terminal(x, y, layout.center_workspace, camera, state, catalog);
-                state.hovered_hole = if state.hovered_terminal.is_none() {
-                    hit_test_breadboard_hole(x, y, layout.center_workspace, camera, state)
-                } else {
-                    None
-                };
-                state.hovered_wire =
-                    if state.hovered_terminal.is_none() && state.hovered_hole.is_none() {
-                        hit_test_wire(x, y, layout.center_workspace, camera, state, catalog)
-                            .map(|(w, _)| w)
-                    } else {
-                        None
-                    };
+                refresh_workspace_hover(x, y, layout.center_workspace, camera, state, catalog);
 
                 if !state.movement_locked {
                     if let Some(ref mut drag) = state.move_drag {
@@ -802,6 +979,8 @@ fn handle_event(
             state.cursor_pos = (x, y);
 
             if mouse_btn == MouseButton::Right && layout.center_workspace.contains_point((x, y)) {
+                state.overlap_menu = None;
+                state.pending_overlap_pick = None;
                 if state.floating_dmm.picking_probe.take().is_some() {
                     state.push_log(LogLevel::Info, "DMM", "Cancelled probe selection.");
                     return;
@@ -840,6 +1019,10 @@ fn handle_event(
 
             if mouse_btn == MouseButton::Left {
                 if let Some(target) = hit_map.hit_test(x, y) {
+                    if !matches!(target.action, WidgetAction::SelectOverlapComponent(_)) {
+                        state.overlap_menu = None;
+                        state.pending_overlap_pick = None;
+                    }
                     state.active_widget = Some(target.id);
                     match target.action {
                         WidgetAction::StartSplitter(sp) => {
@@ -848,23 +1031,82 @@ fn handle_event(
                             commit_param_edit(state, catalog);
                             state.active_menu = None;
                         }
-                        WidgetAction::StartWindowDrag => {
-                            if clicks >= 2 {
-                                apply_action(
-                                    WidgetAction::WindowMaximizeRestore,
-                                    state,
-                                    camera,
-                                    catalog,
-                                    canvas,
-                                );
-                            } else {
-                                state.window_drag_start = Some((x, y));
+                        WidgetAction::StartLibraryScrollDrag => {
+                            let list_rect = library_list_rect(layout.left_panel);
+                            let content_h = library_content_height(
+                                catalog,
+                                &state.search_query,
+                                &state.collapsed_categories,
+                            );
+                            let max_scroll = library_max_scroll(
+                                layout.left_panel,
+                                catalog,
+                                &state.search_query,
+                                &state.collapsed_categories,
+                            );
+                            if let Some((track_rect, thumb_rect)) = library_scrollbar_geometry(
+                                list_rect,
+                                content_h,
+                                state.library_scroll.clamp(0, max_scroll),
+                            ) {
+                                let track_y = track_rect.y();
+                                let track_h = track_rect.height() as i32;
+                                let thumb_h = thumb_rect.height() as i32;
+                                let grab_offset_y = if y >= thumb_rect.y()
+                                    && y <= thumb_rect.y() + thumb_h
+                                {
+                                    y - thumb_rect.y()
+                                } else {
+                                    let travel = (track_h - thumb_h).max(1) as f32;
+                                    let frac = ((y - track_y - thumb_h / 2) as f32 / travel)
+                                        .clamp(0.0, 1.0);
+                                    state.library_scroll =
+                                        (frac * max_scroll as f32).round() as i32;
+                                    thumb_h / 2
+                                };
+                                state.dragging_library_scroll = Some(LibraryScrollDragState {
+                                    track_y,
+                                    track_h,
+                                    thumb_h,
+                                    grab_offset_y,
+                                    max_scroll,
+                                });
                             }
+                            state.search_focused = false;
                             state.active_menu = None;
                         }
-                        WidgetAction::StartWindowResize => {
-                            let (ww, wh) = canvas.window().size();
-                            state.window_resize_start = Some((x, y, ww, wh));
+                        WidgetAction::StartValueSliderDrag(slider_target) => {
+                            let cid_opt = match slider_target {
+                                ValueSliderTarget::PsuVoltage | ValueSliderTarget::PsuCurrent => {
+                                    state.topology.bench_supply_id()
+                                }
+                                ValueSliderTarget::CompParam(_) => {
+                                    state.primary_selected_component()
+                                }
+                            };
+                            if let Some(cid) = cid_opt {
+                                let track_x = target.rect.x();
+                                let track_w = target.rect.width() as i32;
+                                let snapshot_before = state.topology.clone();
+                                let changed = apply_value_slider_x(
+                                    slider_target,
+                                    cid,
+                                    track_x,
+                                    track_w,
+                                    x,
+                                    state,
+                                    catalog,
+                                );
+                                state.dragging_value_slider = Some(ValueSliderDragState {
+                                    target: slider_target,
+                                    component_id: cid,
+                                    track_x,
+                                    track_w,
+                                    snapshot_before,
+                                    changed,
+                                });
+                            }
+                            state.search_focused = false;
                             state.active_menu = None;
                         }
                         WidgetAction::StartDmmDrag => {
@@ -875,6 +1117,10 @@ fn handle_event(
                         WidgetAction::StartCatalogDrag(idx) => {
                             if let Some(def) = catalog.all().get(idx) {
                                 state.selected_catalog_id = def.id;
+                                state.placement_variant_idx = default_variant_index(def.id);
+                                state.placement_size_scale =
+                                    resolve_variant(def.id, state.placement_variant_idx, 1.0)
+                                        .map_or(1.0, |v| v.size_scale);
                                 state.catalog_drag = Some(def.id);
                                 state.catalog_drag_origin = (x, y);
                                 state.search_focused = false;
@@ -931,8 +1177,11 @@ fn handle_event(
                 state.uno_focused_field = None;
                 commit_param_edit(state, catalog);
                 state.active_menu = None;
+                state.overlap_menu = None;
+                state.pending_overlap_pick = None;
 
                 if layout.center_workspace.contains_point((x, y)) {
+                    refresh_workspace_hover(x, y, layout.center_workspace, camera, state, catalog);
                     handle_workspace_left_down(
                         x,
                         y,
@@ -955,9 +1204,34 @@ fn handle_event(
             if mouse_btn == MouseButton::Left {
                 state.panning_canvas = false;
                 state.dragging_splitter = None;
-                state.window_drag_start = None;
-                state.window_resize_start = None;
                 state.floating_dmm.drag_offset = None;
+
+                if let Some(btn_id) = state.pressed_momentary_button.take() {
+                    state.topology.set_component_param(btn_id, "closed", 0.0);
+                    if state.sim_status == SimStatus::Running
+                        || state.transient.last_solution.is_some()
+                    {
+                        run_sim_step(state, catalog, 0.001, 0.0, false);
+                    }
+                }
+
+                if state.dragging_library_scroll.take().is_some() {
+                    state.pending_overlap_pick = None;
+                    state.active_widget = None;
+                    return;
+                }
+
+                if let Some(vs) = state.dragging_value_slider.take() {
+                    if vs.changed {
+                        let after = state.topology.clone();
+                        state
+                            .history
+                            .record_transition("Adjust parameter slider", vs.snapshot_before, after);
+                    }
+                    state.pending_overlap_pick = None;
+                    state.active_widget = None;
+                    return;
+                }
 
                 if let Some(slider) = state.dragging_size_slider.take() {
                     if slider.is_selected && slider.changed {
@@ -968,6 +1242,7 @@ fn handle_event(
                                 .record_transition("Resize component", before, after);
                         }
                     }
+                    state.pending_overlap_pick = None;
                     state.active_widget = None;
                     return;
                 }
@@ -982,6 +1257,7 @@ fn handle_event(
                             state,
                             catalog,
                         );
+                        state.pending_overlap_pick = None;
                         state.active_widget = None;
                         return;
                     } else if (x - state.catalog_drag_origin.0).abs() < 6
@@ -1003,17 +1279,32 @@ fn handle_event(
                                 ),
                             );
                         }
+                        state.pending_overlap_pick = None;
                         state.active_widget = None;
                         return;
                     }
                 }
 
+                let mut moved_any = false;
                 if let Some(drag) = state.move_drag.take() {
+                    moved_any = drag.moved;
                     if drag.moved {
                         let after = state.topology.clone();
                         state
                             .history
                             .record_transition("Move selection", drag.snapshot_before, after);
+                    }
+                }
+                if let Some((down_pos, candidates)) = state.pending_overlap_pick.take() {
+                    if !moved_any
+                        && candidates.len() >= 2
+                        && (x - down_pos.0).abs() <= 5
+                        && (y - down_pos.1).abs() <= 5
+                    {
+                        state.overlap_menu = Some(OverlapSelectionMenu {
+                            screen_pos: (down_pos.0 + 8, down_pos.1 + 8),
+                            candidates,
+                        });
                     }
                 }
                 if let Some((a, b)) = state.marquee_drag.take() {
@@ -1054,9 +1345,61 @@ fn handle_event(
                 let next = state.uno_sketch_scroll as i32 - y * 2;
                 state.uno_sketch_scroll = next.max(0) as usize;
             } else if layout.center_workspace.contains_point((mx, my)) {
-                camera.zoom_at(y, mx, my, layout.center_workspace);
+                let mut adjusted_pot = false;
+                if let Some(pot_id) = state.primary_selected_component() {
+                    if let Some((cur_wiper, designator, is_pot)) = state
+                        .topology
+                        .component(pot_id)
+                        .and_then(|c| {
+                            catalog.by_id(c.def_id).map(|def| {
+                                (
+                                    c.param("wiper").unwrap_or(0.5),
+                                    c.designator.clone(),
+                                    def.electrical.model == ElectricalModelKind::Potentiometer,
+                                )
+                            })
+                        })
+                    {
+                        if is_pot
+                            && hit_test_components_all(
+                                mx,
+                                my,
+                                layout.center_workspace,
+                                camera,
+                                state,
+                                catalog,
+                            )
+                            .contains(&pot_id)
+                        {
+                            let next = (cur_wiper + y as f64 * 0.02).clamp(0.0, 1.0);
+                            if (next - cur_wiper).abs() > 1e-6 {
+                                state.history.execute(
+                                    format!("Adjust {designator} wiper"),
+                                    &mut state.topology,
+                                    |topo| topo.set_component_param(pot_id, "wiper", next),
+                                );
+                                state.dirty_project = true;
+                                if state.sim_status == SimStatus::Running
+                                    || state.transient.last_solution.is_some()
+                                {
+                                    run_sim_step(state, catalog, 0.001, 0.0, false);
+                                }
+                            }
+                            adjusted_pot = true;
+                        }
+                    }
+                }
+                if !adjusted_pot {
+                    camera.zoom_at(y, mx, my, layout.center_workspace);
+                }
             } else if state.drawer_open && layout.left_panel.contains_point((mx, my)) {
-                state.library_scroll = (state.library_scroll - y * 28).clamp(0, 1400);
+                let max_scroll = library_max_scroll(
+                    layout.left_panel,
+                    catalog,
+                    &state.search_query,
+                    &state.collapsed_categories,
+                );
+                state.library_scroll = (state.library_scroll - y * 36).clamp(0, max_scroll);
             }
         }
         Event::TextInput { text, .. } => {
@@ -1500,8 +1843,46 @@ fn handle_event(
                 Keycode::Delete | Keycode::Backspace => {
                     apply_action(WidgetAction::DeleteSelected, state, camera, catalog, canvas);
                 }
+                Keycode::Left | Keycode::Right => {
+                    if let Some(pot_id) = state.primary_selected_component() {
+                        if let Some((cur_wiper, designator, is_pot)) = state
+                            .topology
+                            .component(pot_id)
+                            .and_then(|c| {
+                                catalog.by_id(c.def_id).map(|def| {
+                                    (
+                                        c.param("wiper").unwrap_or(0.5),
+                                        c.designator.clone(),
+                                        def.electrical.model == ElectricalModelKind::Potentiometer,
+                                    )
+                                })
+                            })
+                        {
+                            if is_pot {
+                                let dir = if key == Keycode::Right { 1.0 } else { -1.0 };
+                                let step = if mods.shift { 0.01 } else { 0.05 };
+                                let next = (cur_wiper + dir * step).clamp(0.0, 1.0);
+                                if (next - cur_wiper).abs() > 1e-6 {
+                                    state.history.execute(
+                                        format!("Adjust {designator} wiper"),
+                                        &mut state.topology,
+                                        |topo| topo.set_component_param(pot_id, "wiper", next),
+                                    );
+                                    state.dirty_project = true;
+                                    if state.sim_status == SimStatus::Running
+                                        || state.transient.last_solution.is_some()
+                                    {
+                                        run_sim_step(state, catalog, 0.001, 0.0, false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Keycode::Escape => {
-                    if state.explain_def_id.take().is_some() {
+                    state.pending_overlap_pick = None;
+                    if state.overlap_menu.take().is_some() {
+                    } else if state.explain_def_id.take().is_some() {
                         state.explain_scroll = 0;
                     } else if state.floating_dmm.picking_probe.take().is_some() {
                         state.push_log(LogLevel::Info, "DMM", "Cancelled probe attachment.");
@@ -1548,10 +1929,16 @@ fn place_library_item_at(
     } else if let Some(def) = catalog.by_id(def_id) {
         let mut placed_id = None;
         let place_scale = state.placement_size_scale;
+        let place_variant = state.placement_variant_idx;
         state
             .history
             .execute(format!("Place {}", def.name), &mut state.topology, |topo| {
                 placed_id = topo.add_component_scaled(def_id, pos, rot, place_scale, catalog);
+                if let (Some(id), Some(vi)) = (placed_id, place_variant) {
+                    if !variants_for_def(def_id).is_empty() {
+                        topo.set_component_variant(id, vi, catalog);
+                    }
+                }
                 placed_id.is_some()
             });
         if let Some(id) = placed_id {
@@ -1772,15 +2159,41 @@ fn handle_workspace_left_down(
         }
     }
 
-    // 4. Select / Move (respecting movement_locked) / Double-click switch toggle / Marquee
-    if let Some(cid) = hit_test_component(x, y, viewport, camera, state, catalog) {
+    // 4. Select / Move / Live momentary press / Double-click switch toggle / Overlap popup
+    let hits = hit_test_components_all(x, y, viewport, camera, state, catalog);
+    if let Some(&top_cid) = hits.first() {
+        let cid = if hits.len() >= 2
+            && state
+                .primary_selected_component()
+                .is_some_and(|sel| hits.contains(&sel))
+        {
+            state.primary_selected_component().unwrap_or(top_cid)
+        } else {
+            top_cid
+        };
         if clicks >= 2 && toggle_component_switch(cid, state, catalog) {
+            state.pending_overlap_pick = None;
             return;
         }
+        let is_momentary_push = state.sim_status == SimStatus::Running
+            && !mods.ctrl
+            && hits.len() == 1
+            && state.topology.component(cid).is_some_and(|comp| {
+                catalog.by_id(comp.def_id).is_some_and(|d| {
+                    matches!(d.electrical.model, ElectricalModelKind::Switch { momentary: true })
+                })
+            });
+        if is_momentary_push {
+            state.topology.set_component_param(cid, "closed", 1.0);
+            state.pressed_momentary_button = Some(cid);
+            run_sim_step(state, catalog, 0.001, 0.0, false);
+        }
         toggle_or_set_selection(state, Selectable::Component(cid), mods.ctrl);
+        if hits.len() >= 2 && !mods.ctrl {
+            state.pending_overlap_pick = Some(((x, y), hits));
+        }
         if !state.movement_locked {
             state.move_drag = Some(MoveDragState {
-                start_grid: state.cursor_grid,
                 last_grid: state.cursor_grid,
                 snapshot_before: state.topology.clone(),
                 moved: false,
@@ -1799,7 +2212,6 @@ fn handle_workspace_left_down(
         toggle_or_set_selection(state, Selectable::Breadboard(href.board), mods.ctrl);
         if !state.movement_locked {
             state.move_drag = Some(MoveDragState {
-                start_grid: state.cursor_grid,
                 last_grid: state.cursor_grid,
                 snapshot_before: state.topology.clone(),
                 moved: false,
@@ -1812,7 +2224,6 @@ fn handle_workspace_left_down(
         toggle_or_set_selection(state, Selectable::Breadboard(bb_id), mods.ctrl);
         if !state.movement_locked {
             state.move_drag = Some(MoveDragState {
-                start_grid: state.cursor_grid,
                 last_grid: state.cursor_grid,
                 snapshot_before: state.topology.clone(),
                 moved: false,
@@ -1874,6 +2285,9 @@ fn toggle_component_switch(
             if next >= 0.5 { "CLOSED/ON" } else { "OPEN/OFF" }
         ),
     );
+    if state.sim_status == SimStatus::Running || state.transient.last_solution.is_some() {
+        run_sim_step(state, catalog, 0.001, 0.0, false);
+    }
     true
 }
 
@@ -1911,6 +2325,11 @@ fn commit_param_edit(state: &mut AppState, catalog: &ComponentCatalog) {
                         format_engineering(valid_val, spec.unit)
                     ),
                 );
+                if state.sim_status == SimStatus::Running
+                    || state.transient.last_solution.is_some()
+                {
+                    run_sim_step(state, catalog, 0.001, 0.0, false);
+                }
             }
             Err(err_msg) => {
                 state.push_log(LogLevel::Warn, "PROP", err_msg);
@@ -2114,27 +2533,12 @@ fn apply_action(
     }
 
     match action {
-        WidgetAction::StartWindowDrag
-        | WidgetAction::StartWindowResize
+        WidgetAction::StartLibraryScrollDrag
+        | WidgetAction::StartValueSliderDrag(_)
         | WidgetAction::StartDmmDrag
         | WidgetAction::StartCatalogDrag(_)
         | WidgetAction::StartSizeSliderDrag(_)
         | WidgetAction::StartSplitter(_) => {}
-        WidgetAction::WindowMinimize => {
-            canvas.window_mut().minimize();
-        }
-        WidgetAction::WindowMaximizeRestore => {
-            if state.window_maximized {
-                canvas.window_mut().restore();
-                state.window_maximized = false;
-            } else {
-                canvas.window_mut().maximize();
-                state.window_maximized = true;
-            }
-        }
-        WidgetAction::WindowClose => {
-            state.should_quit = true;
-        }
         WidgetAction::ToggleMenu(menu) => {
             state.active_menu = if state.active_menu == Some(menu) {
                 None
@@ -2237,7 +2641,18 @@ fn apply_action(
         }
         WidgetAction::StepPlacementSize(dir) => {
             let active_id = state.placement_def_id.unwrap_or(state.selected_catalog_id);
-            if let Some(def) = catalog.by_id(active_id) {
+            let variants = variants_for_def(active_id);
+            if !variants.is_empty() {
+                let cur_idx = resolve_variant_index(
+                    active_id,
+                    state.placement_variant_idx,
+                    state.placement_size_scale,
+                )
+                .unwrap_or(0) as i32;
+                let next_idx = (cur_idx + dir).clamp(0, (variants.len() - 1) as i32) as usize;
+                state.placement_variant_idx = Some(next_idx);
+                state.placement_size_scale = variants[next_idx].size_scale;
+            } else if let Some(def) = catalog.by_id(active_id) {
                 if size_scale_bounds(def.electrical.model, def.footprint.pins.len()).is_some() {
                     let cur = clamp_size_scale(
                         def.electrical.model,
@@ -2254,12 +2669,24 @@ fn apply_action(
         }
         WidgetAction::StepSelectedSize(dir) => {
             if let Some(cid) = state.primary_selected_component() {
-                if let Some((def_id, cur_scale, designator)) = state
+                if let Some((def_id, cur_scale, cur_vi, designator)) = state
                     .topology
                     .component(cid)
-                    .map(|c| (c.def_id, c.size_scale, c.designator.clone()))
+                    .map(|c| (c.def_id, c.size_scale, c.variant_index, c.designator.clone()))
                 {
-                    if let Some(def) = catalog.by_id(def_id) {
+                    let variants = variants_for_def(def_id);
+                    if !variants.is_empty() {
+                        let cur_idx =
+                            resolve_variant_index(def_id, cur_vi, cur_scale).unwrap_or(0) as i32;
+                        let next_idx =
+                            (cur_idx + dir).clamp(0, (variants.len() - 1) as i32) as usize;
+                        state.history.execute(
+                            format!("Change {designator} package"),
+                            &mut state.topology,
+                            |topo| topo.set_component_variant(cid, next_idx, catalog),
+                        );
+                        state.sync_netlist(catalog);
+                    } else if let Some(def) = catalog.by_id(def_id) {
                         if size_scale_bounds(def.electrical.model, def.footprint.pins.len())
                             .is_some()
                         {
@@ -2467,7 +2894,7 @@ fn apply_action(
                     .component(psu_id)
                     .and_then(|c| c.param("voltage"))
                     .unwrap_or(5.0);
-                let next = (cur + dir as f64 * 0.5).clamp(0.0, 30.0);
+                let next = smart_step_value(cur, dir, 0.0, PSU_MAX_VOLTS, SliderScale::Linear);
                 state
                     .history
                     .execute("Adjust PSU voltage", &mut state.topology, |topo| {
@@ -2485,7 +2912,13 @@ fn apply_action(
                     .component(psu_id)
                     .and_then(|c| c.param("i_limit"))
                     .unwrap_or(1.0);
-                let next = (cur + dir as f64 * 0.1).clamp(0.01, 5.0);
+                let next = smart_step_value(
+                    cur,
+                    dir,
+                    PSU_MIN_AMPS,
+                    PSU_MAX_AMPS,
+                    SliderScale::Logarithmic,
+                );
                 state
                     .history
                     .execute("Adjust PSU current limit", &mut state.topology, |topo| {
@@ -2589,24 +3022,6 @@ fn apply_action(
                 if !state.collapsed_categories.remove(&cat) {
                     state.collapsed_categories.insert(cat);
                 }
-            }
-        }
-        WidgetAction::SelectCatalogItem(idx) => {
-            if let Some(def) = catalog.all().get(idx) {
-                state.selected_catalog_id = def.id;
-                state.placement_def_id = Some(def.id);
-                state.wire_draft = None;
-                if state.active_tool == ToolMode::Wire || state.active_tool == ToolMode::Pan {
-                    state.active_tool = ToolMode::Select;
-                }
-                state.push_log(
-                    LogLevel::Info,
-                    "PLACE",
-                    format!(
-                        "Click workspace to place {} (X/R to rotate, Esc to cancel).",
-                        def.name
-                    ),
-                );
             }
         }
         WidgetAction::SelectInspectorTab(tab) => {
@@ -2720,11 +3135,15 @@ fn apply_action(
                     let next = step_param_value(current, spec.unit, dir)
                         .clamp(spec.min_value, spec.max_value);
                     let key = spec.key;
-                    state.history.execute(
+                    if state.history.execute(
                         format!("Adjust {designator}.{key}"),
                         &mut state.topology,
                         |topo| topo.set_component_param(cid, key, next),
-                    );
+                    ) && (state.sim_status == SimStatus::Running
+                        || state.transient.last_solution.is_some())
+                    {
+                        run_sim_step(state, catalog, 0.001, 0.0, false);
+                    }
                 }
             }
         }
@@ -2740,11 +3159,15 @@ fn apply_action(
                 }) {
                     let key = spec.key;
                     let def_val = spec.default_value;
-                    state.history.execute(
+                    if state.history.execute(
                         format!("Reset {designator}.{key}"),
                         &mut state.topology,
                         |topo| topo.set_component_param(cid, key, def_val),
-                    );
+                    ) && (state.sim_status == SimStatus::Running
+                        || state.transient.last_solution.is_some())
+                    {
+                        run_sim_step(state, catalog, 0.001, 0.0, false);
+                    }
                 }
             }
         }
@@ -2762,11 +3185,15 @@ fn apply_action(
                 {
                     let next = if current >= 0.5 { 0.0 } else { 1.0 };
                     let key = spec.key;
-                    state.history.execute(
+                    if state.history.execute(
                         format!("Toggle {designator}.{key}"),
                         &mut state.topology,
                         |topo| topo.set_component_param(cid, key, next),
-                    );
+                    ) && (state.sim_status == SimStatus::Running
+                        || state.transient.last_solution.is_some())
+                    {
+                        run_sim_step(state, catalog, 0.001, 0.0, false);
+                    }
                 }
             }
         }
@@ -2952,6 +3379,13 @@ fn apply_action(
                 if let Some(rt) = state.transient.uno_runtimes.get_mut(&cid) {
                     rt.serial_console.clear();
                 }
+            }
+        }
+        WidgetAction::SelectOverlapComponent(cid) => {
+            state.overlap_menu = None;
+            state.pending_overlap_pick = None;
+            if state.topology.component(cid).is_some() {
+                state.selection = vec![Selectable::Component(cid)];
             }
         }
     }
@@ -3175,6 +3609,16 @@ fn apply_size_slider_x(
         let Some(def_id) = state.topology.component(cid).map(|c| c.def_id) else {
             return false;
         };
+        let variants = variants_for_def(def_id);
+        if !variants.is_empty() {
+            let target_idx = ((frac * (variants.len() - 1) as f32).round() as usize)
+                .min(variants.len() - 1);
+            let changed = state.topology.set_component_variant(cid, target_idx, catalog);
+            if changed {
+                state.sync_netlist(catalog);
+            }
+            return changed;
+        }
         let Some(def) = catalog.by_id(def_id) else {
             return false;
         };
@@ -3191,6 +3635,15 @@ fn apply_size_slider_x(
         changed
     } else {
         let active_id = state.placement_def_id.unwrap_or(state.selected_catalog_id);
+        let variants = variants_for_def(active_id);
+        if !variants.is_empty() {
+            let target_idx = ((frac * (variants.len() - 1) as f32).round() as usize)
+                .min(variants.len() - 1);
+            let changed = state.placement_variant_idx != Some(target_idx);
+            state.placement_variant_idx = Some(target_idx);
+            state.placement_size_scale = variants[target_idx].size_scale;
+            return changed;
+        }
         let Some(def) = catalog.by_id(active_id) else {
             return false;
         };
@@ -3207,6 +3660,56 @@ fn apply_size_slider_x(
             false
         }
     }
+}
+
+fn apply_value_slider_x(
+    target: ValueSliderTarget,
+    component_id: ComponentId,
+    track_x: i32,
+    track_w: i32,
+    mouse_x: i32,
+    state: &mut AppState,
+    catalog: &ComponentCatalog,
+) -> bool {
+    let frac = ((mouse_x - track_x) as f32 / track_w.max(1) as f32).clamp(0.0, 1.0);
+    let (key, next_val) = match target {
+        ValueSliderTarget::PsuVoltage => (
+            "voltage",
+            slider_frac_to_value(frac, 0.0, PSU_MAX_VOLTS, SliderScale::Linear),
+        ),
+        ValueSliderTarget::PsuCurrent => (
+            "i_limit",
+            slider_frac_to_value(frac, PSU_MIN_AMPS, PSU_MAX_AMPS, SliderScale::Logarithmic),
+        ),
+        ValueSliderTarget::CompParam(p_idx) => {
+            let Some(def_id) = state.topology.component(component_id).map(|c| c.def_id) else {
+                return false;
+            };
+            let Some(def) = catalog.by_id(def_id) else {
+                return false;
+            };
+            let Some(spec) = def.electrical.params.get(p_idx) else {
+                return false;
+            };
+            let scale = param_slider_scale(spec.key, spec.min_value, spec.max_value);
+            (
+                spec.key,
+                slider_frac_to_value(frac, spec.min_value, spec.max_value, scale),
+            )
+        }
+    };
+    let prev = state
+        .topology
+        .component(component_id)
+        .and_then(|c| c.param(key));
+    let changed = state
+        .topology
+        .set_component_param(component_id, key, next_val)
+        && prev.is_none_or(|v| (v - next_val).abs() > 1e-12);
+    if changed && state.transient.last_solution.is_some() {
+        run_sim_step(state, catalog, 0.001, 0.0, false);
+    }
+    changed
 }
 
 fn step_param_value(current: f64, unit: ParamUnit, dir: i32) -> f64 {

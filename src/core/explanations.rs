@@ -23,12 +23,54 @@ pub struct ComponentExplanation {
 
 pub fn explain_component(def: &ComponentDef) -> ComponentExplanation {
     let (what_it_is, what_it_does, how_it_works, applications, extra_char) = match def.id {
+        "breadboard_170" => (
+            "An ultra-compact 170-tie-point mini solderless breadboard (SYB-170) with 17 columns and no side power buses.",
+            "Holds compact sensor breakouts, single LED/resistor tests, or tiny shield circuits where board space is tight.",
+            "Columns A-E and F-J each bridge five vertical holes while the central channel isolates opposite sides of a DIP IC.",
+            "Mini Arduino shield inserts, quick passive filters, and portable sensor breakouts.",
+            "17 columns x 10 rows (170 tie points), continuous 0.1 in spacing, zero external power rails.",
+        ),
+        "breadboard_270" => (
+            "A compact 270-tie-point solderless strip breadboard with 27 columns and a central IC isolation trench.",
+            "Supports mid-small dual-IC builds without taking up bench space with outer power bus strips.",
+            "Each vertical column A-E or F-J shorts five tie points together across the 0.3 in DIP trench.",
+            "Compact timer circuits, dual op-amp stages, and small microcontroller companion strips.",
+            "27 columns x 10 rows (270 tie points), zero outer power rails.",
+        ),
+        "breadboard_300" => (
+            "A 300-tie-point single-rail solderless breadboard combining 25 terminal columns with one top +/- power bus.",
+            "Provides a dedicated continuous + and - rail alongside standard 5-hole prototyping strips.",
+            "The top bus joins 25 holes continuously across + and - strips while A-E and F-J connect vertically.",
+            "Beginner single-supply LED, switch, and sensor builds powered by a battery or single bench channel.",
+            "25 columns + continuous top +/- rail pair (300 tie points total).",
+        ),
         "breadboard_400" => (
             "A half-size 400-tie-point solderless prototyping board with 30 numbered columns, a center IC isolation trench, and four continuous power rails.",
             "Provides quick, reusable mechanical and electrical connections between component leads and jumper wires without soldering.",
             "Spring-loaded metal clips beneath the holes electrically connect each 5-hole vertical column (A-E on top, F-J on bottom) and bridge the full length of each + and - horizontal power rail.",
             "Ideal for compact student lab builds, sensor breakouts, LED demos, and small microcontroller circuits.",
             "Grid footprint: 30 columns (2.54 mm / 0.1 in pin spacing); center gap bridges 0.3-inch DIP ICs.",
+        ),
+        "breadboard_500" => (
+            "A 500-tie-point mid-size solderless breadboard with 42 terminal columns and a 40-hole top +/- power rail.",
+            "Offers extra horizontal circuit length for multi-stage analog or logic chains without requiring bottom buses.",
+            "Vertical 5-hole strips connect A-E and F-J across 42 columns while the top bus distributes V+ and GND across 40 tie points.",
+            "Multi-stage filters, 555 + counter chains, and mid-size sensor interfaces.",
+            "42 columns + continuous 40-hole top +/- bus (500 tie points total).",
+        ),
+        "breadboard_630" => (
+            "A full-length 630-tie-point busless terminal strip (WBU-202 style) with 63 columns and interlocking side tabs.",
+            "Maximizes pure IC and discrete wiring density when power rails are routed separately or via an adjacent bus strip.",
+            "Every column from 1 to 63 bridges A-E above the trench and F-J below the trench independently.",
+            "Multi-IC digital logic breadboarding, wide-bus microprocessor prototypes, and modular panel arrays.",
+            "63 columns x 10 rows (630 tie points), zero outer rails.",
+        ),
+        "breadboard_700" => (
+            "A 700-tie-point split-rail breadboard with 54 terminal columns and four 40-hole split power rails.",
+            "Bridges the gap between half-size and full-size boards while supporting independent left/right supply rails.",
+            "Each outer power bus splits at the midpoint (20 holes left, 20 holes right) so dual supplies or 5V/3.3V domains remain isolated unless jumpered.",
+            "Mixed-voltage microcontroller systems and compact multi-rail analog circuits.",
+            "54 columns + 4 split 40-hole rails (700 tie points total).",
         ),
         "breadboard_830" => (
             "A full-size 830-tie-point solderless breadboard featuring 63 columns, a central DIP isolation channel, and split left/right power rails.",
@@ -37,12 +79,33 @@ pub fn explain_component(def: &ComponentDef) -> ComponentExplanation {
             "Suited for op-amp signal chains, 555 timer projects, logic gate arrays, and multi-rail analog/digital experiments.",
             "63 columns (0.1 in pitch) with split power rails across columns 1-30 and 33-62.",
         ),
+        "breadboard_1660" => (
+            "A 1660-tie-point twin-bank laboratory breadboard combining two full 63-column strips with four split power bus pairs (8 rails).",
+            "Hosts large multi-stage projects where separate analog, digital, and power stages benefit from dedicated rail pairs.",
+            "Two independent 63-column banks sit above, between, and below split 50-hole power buses labeled TOP, MID1, MID2, and BOT.",
+            "Complete mixed-signal instruments, microcontroller + motor driver labs, and multi-IC logic computers.",
+            "2 x 63 columns + 8 split 50-hole rails (1660 tie points total).",
+        ),
+        "breadboard_2390" => (
+            "A 2390-tie-point triple-bank laboratory prototyping station with three 63-column strips and ten split power rails.",
+            "Provides expansive workspace for complex multi-board circuits on one unified rigid platform.",
+            "Three stacked 63-column terminal banks pair with five 100-hole split power distribution buses for clean multi-rail wiring.",
+            "Full microcontroller bench rigs, multi-stage synthesizers, and multi-channel power electronics testbeds.",
+            "3 x 63 columns + 10 split 50-hole rails (2390 tie points total).",
+        ),
+        "breadboard_3220" => (
+            "A 3220-tie-point quad master prototyping station packing four 63-column terminal banks and fourteen split power rails.",
+            "Serves as a full workbench solderless circuit platform for large digital architectures and multi-rail lab systems.",
+            "Four stacked 63-column IC banks share interleaved split power distribution buses (TOP, MID1-MID5, BOT).",
+            "8-bit CPU breadboard computers, full multi-board robotics controllers, and comprehensive lab fixtures.",
+            "4 x 63 columns + 14 split 50-hole rails (3220 tie points total).",
+        ),
         "bench_power_supply" => (
             "A built-in regulated laboratory DC power supply with independent voltage control, current limiting (CC/CV), and a front output enable switch.",
             "Delivers a steady, adjustable DC voltage across your circuit while automatically protecting components by folding back voltage if current hits the limit.",
             "Operates in Constant Voltage (CV) mode holding your target voltage until load current reaches I_limit, then transitions smoothly into Constant Current (CC) mode (V_out = I_limit * R_load) to prevent runaway short-circuit currents.",
             "Primary bench source for safely testing breadboard circuits, characterizing diodes/transistors, and powering ICs with protection against wiring mistakes.",
-            "Output range: 0-30 V DC adjustable, current limit 0.01-5 A, red (+) and black (-) binding posts.",
+            "Output range: 0-200 V DC adjustable, current limit 0.001-1000 A, red (+) and black (-) binding posts.",
         ),
         "battery_9v" => (
             "A compact 9V DC primary battery pack (PP3 style) modeled with realistic internal series resistance.",
@@ -322,7 +385,21 @@ pub fn explain_component(def: &ComponentDef) -> ComponentExplanation {
             "Converts light intensity into a changing resistance that voltage dividers can turn into an analog voltage signal.",
             "In bright light, photons free charge carriers so resistance drops low (hundreds of Ohms); in darkness, carriers recombine and resistance climbs to tens or hundreds of kilo-Ohms.",
             "Automatic night-lights, dusk-to-dawn streetlamps, solar trackers, and optical tripwires.",
-            "Non-polarized 2-hole footprint; adjustable Light Level (0-100%) parameter, R_dark/R_light configurable, max 0.2 W.",
+            "Non-polarized 2-hole footprint; responds to both ambient Light Level slider and live nearby energized LED illumination (intensity, beam angle, distance, occlusion), max 0.2 W.",
+        ),
+        "motion_optical" => (
+            "An active Optical Infrared (IR) Reflective Motion Sensor (FC-51 / TCRT5000 class) with twin IR emitter and photodiode detectors.",
+            "Detects moving physical or mechanical objects (like spinning motor shafts/vanes) in its narrow forward infrared beam regardless of object temperature.",
+            "When powered (3.3-5.5V VCC/GND), an IR LED illuminates the 40-deg forward cone; moving reflective targets return modulated IR light and pull OUT HIGH (~VCC).",
+            "Optical tachometers, conveyor object counters, robot obstacle avoidance, and trip-beam gates.",
+            "3-pin header (VCC, GND, OUT); 40-deg narrow optical beam, insensitive to passive thermal heat; Abs Max 7V.",
+        ),
+        "motion_pir" => (
+            "A Passive Infrared (PIR) Pyroelectric Motion Sensor (HC-SR501 class) topped with a multi-facet white Fresnel lens.",
+            "Detects changing thermal infrared radiation emitted by warm moving objects across a wide 110-deg zone while ignoring cold mechanical parts.",
+            "Differential pyroelectric elements sense moving warm bodies (>5 C above ambient) through the Fresnel dome, triggering an internal BISS0001 timer that holds OUT at 3.3V TTL for hold_time seconds.",
+            "Occupancy-triggered room lighting, security alarms, smart power savers, and wildlife camera traps.",
+            "3-pin header (VCC, OUT, GND); 4.5-20V supply with regulated 3.3V output (1 kOhm series limit), 110-deg wide cone; ignores unheated spinning motors.",
         ),
         "dc_motor" => (
             "A vertically oriented small cylindrical brushed DC permanent-magnet motor with a metal housing, top bearing cap, protruding upward shaft, and two bottom electrical terminals.",

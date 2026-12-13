@@ -219,11 +219,6 @@ pub enum SplitterKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WidgetId {
-    TitleBarDrag,
-    WinMin,
-    WinMax,
-    WinClose,
-    WindowResizeGrip,
     Menu(TopMenu),
     MenuItem(TopMenu, usize),
     DrawerToggle,
@@ -248,6 +243,7 @@ pub enum WidgetId {
     SearchClear,
     CategoryHeader(usize),
     CatalogItem(usize),
+    LibraryScrollbar,
     InspectorTabBtn(InspectorTab),
     RotateCcw,
     RotateCw,
@@ -260,6 +256,7 @@ pub enum WidgetId {
     ParamMinus(usize),
     ParamPlus(usize),
     ParamReset(usize),
+    ParamSlider(usize),
     SwitchToggle(usize),
     AmbientTempMinus,
     AmbientTempPlus,
@@ -275,8 +272,10 @@ pub enum WidgetId {
     PsuPowerToggle,
     PsuVoltMinus,
     PsuVoltPlus,
+    PsuVoltSlider,
     PsuCurrMinus,
     PsuCurrPlus,
+    PsuCurrSlider,
     PsuSelectBtn,
     ScopeTimeMinus,
     ScopeTimePlus,
@@ -293,6 +292,7 @@ pub enum WidgetId {
     UnoTextInput(UnoTextField),
     UnoSendSerialBtn,
     UnoClearSerialBtn,
+    OverlapMenuItem(usize),
     Splitter(SplitterKind),
 }
 
@@ -319,7 +319,6 @@ pub struct WireDraft {
 
 #[derive(Debug, Clone)]
 pub struct MoveDragState {
-    pub start_grid: GridPos,
     pub last_grid: GridPos,
     pub snapshot_before: TopologyStore,
     pub moved: bool,
@@ -341,6 +340,31 @@ pub struct SizeSliderDragState {
     pub changed: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct LibraryScrollDragState {
+    pub track_y: i32,
+    pub track_h: i32,
+    pub thumb_h: i32,
+    pub grab_offset_y: i32,
+    pub max_scroll: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ValueSliderDragState {
+    pub target: crate::ui::controls::ValueSliderTarget,
+    pub component_id: ComponentId,
+    pub track_x: i32,
+    pub track_w: i32,
+    pub snapshot_before: TopologyStore,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OverlapSelectionMenu {
+    pub screen_pos: (i32, i32),
+    pub candidates: Vec<ComponentId>,
+}
+
 pub struct AppState {
     pub left_width: i32,
     pub right_width: i32,
@@ -352,15 +376,14 @@ pub struct AppState {
     pub dirty_project: bool,
     pub dragging_splitter: Option<SplitterKind>,
     pub dragging_size_slider: Option<SizeSliderDragState>,
-    pub window_drag_start: Option<(i32, i32)>,
-    pub window_resize_start: Option<(i32, i32, u32, u32)>,
+    pub dragging_library_scroll: Option<LibraryScrollDragState>,
+    pub dragging_value_slider: Option<ValueSliderDragState>,
 
     pub active_menu: Option<TopMenu>,
     pub active_tool: ToolMode,
     pub active_wire_color: WireColor,
     pub sim_status: SimStatus,
     pub show_grid: bool,
-    pub snap_to_grid: bool,
 
     pub search_query: String,
     pub search_focused: bool,
@@ -371,6 +394,7 @@ pub struct AppState {
     pub catalog_drag_origin: (i32, i32),
     pub placement_rotation: Rotation,
     pub placement_size_scale: f32,
+    pub placement_variant_idx: Option<usize>,
     pub library_scroll: i32,
 
     pub topology: TopologyStore,
@@ -386,6 +410,9 @@ pub struct AppState {
     pub wire_draft: Option<WireDraft>,
     pub move_drag: Option<MoveDragState>,
     pub marquee_drag: Option<((i32, i32), (i32, i32))>,
+    pub overlap_menu: Option<OverlapSelectionMenu>,
+    pub pending_overlap_pick: Option<((i32, i32), Vec<ComponentId>)>,
+    pub pressed_momentary_button: Option<ComponentId>,
 
     pub floating_dmm: FloatingMultimeterState,
 
@@ -471,15 +498,14 @@ impl AppState {
             dirty_project: false,
             dragging_splitter: None,
             dragging_size_slider: None,
-            window_drag_start: None,
-            window_resize_start: None,
+            dragging_library_scroll: None,
+            dragging_value_slider: None,
 
             active_menu: None,
             active_tool: ToolMode::Select,
             active_wire_color: WireColor::Signal,
             sim_status: SimStatus::Ready,
             show_grid: true,
-            snap_to_grid: true,
 
             search_query: String::new(),
             search_focused: false,
@@ -490,6 +516,7 @@ impl AppState {
             catalog_drag_origin: (0, 0),
             placement_rotation: Rotation::Deg0,
             placement_size_scale: 1.0,
+            placement_variant_idx: None,
             library_scroll: 0,
 
             topology,
@@ -505,6 +532,9 @@ impl AppState {
             wire_draft: None,
             move_drag: None,
             marquee_drag: None,
+            overlap_menu: None,
+            pending_overlap_pick: None,
+            pressed_momentary_button: None,
 
             floating_dmm: FloatingMultimeterState::default(),
 

@@ -6,6 +6,9 @@ use crate::core::coord::{GridPos, Rotation};
 use crate::core::datasheet::DEFAULT_AMBIENT_TEMP_C;
 use crate::core::electrical::{clamp_size_scale, validate_param_value, ElectricalModelKind};
 use crate::core::geometry::PinId;
+use crate::core::variants::{
+    nearest_variant_index_for_scale, resolve_variant, variants_for_def,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ComponentId(pub u32);
@@ -127,6 +130,7 @@ pub struct ComponentInstance {
     pub rotation: Rotation,
     pub params: Vec<(&'static str, f64)>,
     pub size_scale: f32,
+    pub variant_index: Option<usize>,
     pub locked: bool,
     pub locked_board: Option<BreadboardId>,
     pub damage: f64,
@@ -373,6 +377,7 @@ impl TopologyStore {
 
         let clamped_scale =
             clamp_size_scale(def.electrical.model, def.footprint.pins.len(), size_scale);
+        let variant_index = nearest_variant_index_for_scale(def_id, clamped_scale);
 
         self.components.push(ComponentInstance {
             id,
@@ -382,12 +387,16 @@ impl TopologyStore {
             rotation,
             params,
             size_scale: clamped_scale,
+            variant_index,
             locked: false,
             locked_board: None,
             damage: 0.0,
             damaged: false,
             temp_c: self.ambient_temp_c,
         });
+        if let Some(vi) = variant_index {
+            self.apply_variant_params(id, def_id, vi);
+        }
         self.topology_version += 1;
         Some(id)
     }
@@ -552,6 +561,93 @@ impl TopologyStore {
         }
     }
 
+    fn apply_variant_params(&mut self, id: ComponentId, def_id: &str, variant_idx: usize) {
+        let Some(v) = resolve_variant(def_id, Some(variant_idx), 1.0) else {
+            return;
+        };
+        let Some(comp) = self.component_mut(id) else {
+            return;
+        };
+        if def_id == "resistor" {
+            if let Some(p) = v.max_power_watts {
+                comp.set_param("power_rating", p);
+            }
+        }
+        if matches!(
+            def_id,
+            "led_red" | "led_green" | "led_yellow" | "led_blue"
+        ) {
+            if let Some(i_nom) = v.led_i_nom {
+                comp.set_param("i_nom", i_nom);
+            }
+        }
+        if matches!(def_id, "capacitor" | "cap_electrolytic" | "cap_elec_low_esr") {
+            if let Some(vr) = v.max_voltage {
+                comp.set_param("v_rating", vr);
+            }
+            if let Some(c) = v.cap_farads {
+                comp.set_param("capacitance", c);
+            }
+            if let Some(esr) = v.cap_esr_ohms {
+                comp.set_param("esr", esr);
+            }
+        }
+        if def_id == "transformer" {
+            if let Some(tr) = v.default_turns_ratio {
+                comp.set_param("turns_ratio", tr);
+            }
+        }
+        if def_id == "dc_motor" {
+            if let Some(vn) = v.motor_v_nom {
+                comp.set_param("v_nominal", vn);
+            }
+            if let Some(ra) = v.motor_r_arm {
+                comp.set_param("r_armature", ra);
+            }
+            if let Some(rpm) = v.motor_rpm_nom {
+                comp.set_param("rpm_nominal", rpm);
+            }
+        }
+    }
+
+    pub fn set_component_variant(
+        &mut self,
+        id: ComponentId,
+        variant_idx: usize,
+        catalog: &ComponentCatalog,
+    ) -> bool {
+        let Some((def_id, cur_vi, cur_scale)) = self
+            .component(id)
+            .map(|c| (c.def_id, c.variant_index, c.size_scale))
+        else {
+            return false;
+        };
+        let Some(def) = catalog.by_id(def_id) else {
+            return false;
+        };
+        let variants = variants_for_def(def_id);
+        if variants.is_empty() {
+            return false;
+        }
+        let target_idx = variant_idx.min(variants.len() - 1);
+        let variant = &variants[target_idx];
+        let target_scale = clamp_size_scale(
+            def.electrical.model,
+            def.footprint.pins.len(),
+            variant.size_scale,
+        );
+        if cur_vi == Some(target_idx) && (cur_scale - target_scale).abs() <= 1e-4 {
+            return false;
+        }
+        if let Some(comp) = self.component_mut(id) {
+            comp.variant_index = Some(target_idx);
+            comp.size_scale = target_scale;
+        }
+        self.apply_variant_params(id, def_id, target_idx);
+        self.topology_version += 1;
+        true
+    }
+
     pub fn set_component_size_scale(
         &mut self,
         id: ComponentId,
@@ -565,14 +661,25 @@ impl TopologyStore {
             return false;
         };
         let clamped = clamp_size_scale(def.electrical.model, def.footprint.pins.len(), scale);
+        let nearest_vi = nearest_variant_index_for_scale(def_id, clamped);
+        let mut updated = false;
         if let Some(comp) = self.component_mut(id) {
             if (comp.size_scale - clamped).abs() > 1e-4 {
                 comp.size_scale = clamped;
-                self.topology_version += 1;
-                return true;
+                updated = true;
+            }
+            if comp.variant_index != nearest_vi {
+                comp.variant_index = nearest_vi;
+                updated = true;
             }
         }
-        false
+        if updated {
+            if let Some(vi) = nearest_vi {
+                self.apply_variant_params(id, def_id, vi);
+            }
+            self.topology_version += 1;
+        }
+        updated
     }
 
     pub fn repair_component(&mut self, id: ComponentId) -> bool {
@@ -714,6 +821,7 @@ impl TopologyStore {
         )?;
         if let Some(dst) = self.component_mut(new_id) {
             dst.params = src.params;
+            dst.variant_index = src.variant_index;
         }
         if let Some(mut prog) = self.mcu_programs.get(&source_id).cloned() {
             prog.component_id = new_id;

@@ -118,6 +118,7 @@ pub struct DcSolution {
     pub multimeter_shunt_current: Option<f64>,
     pub timer555_next_q: HashMap<ComponentId, bool>,
     pub uno_telemetry: HashMap<ComponentId, UnoSolveReadback>,
+    pub xfmr_next_im: HashMap<ComponentId, f64>,
 }
 
 impl DcSolution {
@@ -142,11 +143,23 @@ pub struct TransientIndStamp {
     pub v_hist: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TransientXfmrStamp {
+    pub r_p: f64,
+    pub r_s: f64,
+    pub l_m: f64,
+    pub dt_sec: f64,
+    pub i_m_prev: f64,
+}
+
 #[derive(Debug, Default)]
 pub struct ReactiveHistory {
     pub time_sec: f64,
     pub cap_stamps: HashMap<ComponentId, TransientCapStamp>,
     pub ind_stamps: HashMap<ComponentId, TransientIndStamp>,
+    pub xfmr_stamps: HashMap<ComponentId, TransientXfmrStamp>,
+    pub ldr_optical_pct: HashMap<ComponentId, f64>,
+    pub motion_detected: HashMap<ComponentId, bool>,
     pub timer555_q: HashMap<ComponentId, bool>,
     pub motor_bemf: HashMap<ComponentId, f64>,
     pub reg_thermal_shutdown: HashMap<ComponentId, bool>,
@@ -271,6 +284,9 @@ pub fn solve_mna_nonlinear(
             | ElectricalModelKind::Timer555
             | ElectricalModelKind::VoltageRegulator(_)
             | ElectricalModelKind::SwitchingRegulator(_)
+            | ElectricalModelKind::SensorActuator(
+                TransducerKind::OpticalMotion | TransducerKind::PirMotion,
+            )
             | ElectricalModelKind::ArduinoUnoR3 => {
                 has_nonlinear = true;
             }
@@ -333,7 +349,11 @@ pub fn solve_mna_nonlinear(
                     opamp_region.insert(comp.id, OpAmpRegion::Linear);
                     opamp_rails_ready.insert(comp.id, false);
                 }
-                ElectricalModelKind::DigitalGate(_) | ElectricalModelKind::Timer555 => {
+                ElectricalModelKind::DigitalGate(_)
+                | ElectricalModelKind::Timer555
+                | ElectricalModelKind::SensorActuator(
+                    TransducerKind::OpticalMotion | TransducerKind::PirMotion,
+                ) => {
                     active_prev_v.insert(comp.id, 0.0);
                 }
                 ElectricalModelKind::VoltageRegulator(model) => {
@@ -438,7 +458,11 @@ pub fn solve_mna_nonlinear(
                         );
                     }
                     ElectricalModelKind::SensorActuator(TransducerKind::Photoresistor) => {
-                        let light = comp.param("illumination").unwrap_or(60.0).clamp(0.0, 100.0);
+                        let ambient = comp.param("illumination").unwrap_or(60.0).clamp(0.0, 100.0);
+                        let optical = reactive
+                            .and_then(|r| r.ldr_optical_pct.get(&comp.id).copied())
+                            .unwrap_or(0.0);
+                        let light = (ambient + optical).clamp(0.0, 100.0);
                         let r = 250.0 + (1.0 - light / 100.0).powi(2) * 100_000.0;
                         stamp_conductance(
                             ws,
@@ -665,51 +689,78 @@ pub fn solve_mna_nonlinear(
                         let b_idx = branch_lookup[&comp.id];
                         let turns = comp.param("turns_ratio").unwrap_or(10.0).max(0.01);
                         let coupling = (comp.param("coupling").unwrap_or(99.0) / 100.0).clamp(0.1, 1.0);
-                        let a_eff = turns / coupling;
-                        let inv_a = 1.0 / a_eff;
+                        let c = coupling / turns;
 
                         let np_p = net_for(netlist, comp.id, PinId(1));
                         let np_n = net_for(netlist, comp.id, PinId(2));
                         let ns_p = net_for(netlist, comp.id, PinId(3));
                         let ns_n = net_for(netlist, comp.id, PinId(4));
 
-                        // Primary magnetizing shunt stabilizes DC primary winding without bridging secondary isolation.
-                        stamp_conductance(ws, n, &net_to_var, np_p, np_n, 1.0 / 5_000.0);
-
                         let vp_p = np_p.and_then(|id| net_to_var.get(&id).copied());
                         let vp_n = np_n.and_then(|id| net_to_var.get(&id).copied());
                         let vs_p = ns_p.and_then(|id| net_to_var.get(&id).copied());
                         let vs_n = ns_n.and_then(|id| net_to_var.get(&id).copied());
 
-                        // Branch var b_idx = I_sec flowing OUT of S+ into load and returning to S-
-                        if let Some(ip) = vp_p {
-                            ws.add_a(n, ip, b_idx, inv_a);
-                            ws.add_a(n, b_idx, ip, inv_a);
+                        let variant = crate::core::variants::resolve_variant(
+                            comp.def_id,
+                            comp.variant_index,
+                            comp.size_scale,
+                        );
+                        let r_w_default = variant
+                            .and_then(|v| v.winding_r_ohms)
+                            .unwrap_or(0.25)
+                            .max(0.05);
+
+                        if let Some(st) = reactive.and_then(|r| r.xfmr_stamps.get(&comp.id).copied()) {
+                            // Coupled Backward Euler transformer with primary winding resistance R_p,
+                            // magnetizing inductance L_m (blocks steady DC), and secondary R_s.
+                            let g_m = st.dt_sec / st.l_m.max(0.05);
+                            let alpha = 1.0 / (1.0 + st.r_p * g_m);
+                            let g_p = (1.0 - alpha) / st.r_p;
+
+                            stamp_conductance(ws, n, &net_to_var, np_p, np_n, g_p);
+                            stamp_current_source(ws, &net_to_var, np_p, np_n, -alpha * st.i_m_prev);
+
+                            let c_alpha = c * alpha;
+                            if let Some(ip) = vp_p {
+                                ws.add_a(n, ip, b_idx, c_alpha);
+                                ws.add_a(n, b_idx, ip, c_alpha);
+                            }
+                            if let Some(in_idx) = vp_n {
+                                ws.add_a(n, in_idx, b_idx, -c_alpha);
+                                ws.add_a(n, b_idx, in_idx, -c_alpha);
+                            }
+                            if let Some(isp) = vs_p {
+                                ws.add_a(n, isp, b_idx, -1.0);
+                                ws.add_a(n, b_idx, isp, -1.0);
+                            }
+                            if let Some(isn) = vs_n {
+                                ws.add_a(n, isn, b_idx, 1.0);
+                                ws.add_a(n, b_idx, isn, 1.0);
+                            }
+                            ws.add_a(n, b_idx, b_idx, -(st.r_s + c * c_alpha * st.r_p));
+                            ws.add_z(b_idx, c_alpha * st.r_p * st.i_m_prev);
+                        } else {
+                            // Pure steady-state DC solve: Faraday dPhi/dt = 0 -> primary presents
+                            // DC copper winding resistance only; secondary induced EMF collapses to 0 V.
+                            stamp_conductance(
+                                ws,
+                                n,
+                                &net_to_var,
+                                np_p,
+                                np_n,
+                                1.0 / r_w_default.max(0.25),
+                            );
+                            if let Some(isp) = vs_p {
+                                ws.add_a(n, isp, b_idx, -1.0);
+                                ws.add_a(n, b_idx, isp, -1.0);
+                            }
+                            if let Some(isn) = vs_n {
+                                ws.add_a(n, isn, b_idx, 1.0);
+                                ws.add_a(n, b_idx, isn, 1.0);
+                            }
+                            ws.add_a(n, b_idx, b_idx, -r_w_default);
                         }
-                        if let Some(in_idx) = vp_n {
-                            ws.add_a(n, in_idx, b_idx, -inv_a);
-                            ws.add_a(n, b_idx, in_idx, -inv_a);
-                        }
-                        if let Some(isp) = vs_p {
-                            ws.add_a(n, isp, b_idx, 1.0);
-                            ws.add_a(n, b_idx, isp, -1.0);
-                        }
-                        if let Some(isn) = vs_n {
-                            ws.add_a(n, isn, b_idx, -1.0);
-                            ws.add_a(n, b_idx, isn, 1.0);
-                        }
-                        //Wait: KCL sign check! If V_s = V_p / a - r_sec * I_s and x[b_idx] = I_s leaves S+ (WAIT: in stamp_voltage_branch, +x[b] leaves pos):
-                        //Row b_idx: (Vp+ - Vp-)/a - (Vs+ - Vs-) - r_sec * I_s = 0 => V_s = V_p/a - r_sec * I_s!
-                        //Wait: then KCL at S+ needs +I_s leaving S+ (+1 * x[b_idx]), and KCL at P+ needs +I_p = +I_s/a INTO P+ (+inv_a * x[b_idx] LEAVING? No, into P+ means +inv_a on P+ when P+ is source? Wait: if P+ is driven by V_p, primary draws +I_s/a FROM P+ into P-, which LEAVES P+ = +inv_a, enters P- = -inv_a! And at secondary, power goes OUT of S+ into load, which means current ENTERS load from S+, i.e. LEAVES S+ = +1? No, in KCL sum_leaving = 0, a current source delivering I_s out of S+ means -I_s leaving S+! Wait: let's match signs!).
-                        //Let's verify: if `vs_p` has `-1.0 * x[b_idx]` in KCL, then `x[b_idx] > 0` pushes current OUT of S+ into the load! And row `b_idx` has `inv_a*(Vp+ - Vp-) - (Vs+ - Vs-) - r_sec*x[b_idx] = 0` -> `Vs = Vp/a - r_sec*I_s`!
-                        //Look at `ws.add_a(n, isp, b_idx, 1.0)` above — let's fix `isp`/`isn` KCL sign cleanly:
-                        if let Some(isp) = vs_p {
-                            ws.add_a(n, isp, b_idx, -2.0); // net -1.0 in KCL
-                        }
-                        if let Some(isn) = vs_n {
-                            ws.add_a(n, isn, b_idx, 2.0); // net +1.0 in KCL
-                        }
-                        ws.add_a(n, b_idx, b_idx, -0.2);
                     }
                     ElectricalModelKind::Diode => {
                         let vd = diode_vd[&comp.id];
@@ -962,6 +1013,53 @@ pub fn solve_mna_nonlinear(
                         let g_out = 1.0 / 50.0;
                         stamp_conductance(ws, n, &net_to_var, nout, gate_ref, g_out);
                         stamp_current_source(ws, &net_to_var, nout, gate_ref, g_out * v_out);
+                    }
+                    ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion) => {
+                        let n_vcc = net_for(netlist, comp.id, PinId(1));
+                        let n_gnd = net_for(netlist, comp.id, PinId(2));
+                        let n_out = net_for(netlist, comp.id, PinId(3));
+                        let v_sup = voltage_of(n_vcc, &net_to_var, &prev_x)
+                            - voltage_of(n_gnd, &net_to_var, &prev_x);
+                        let powered = n_vcc.is_some() && n_gnd.is_some() && v_sup >= 2.8;
+                        let sens_ref = local_ref_net(netlist, n_gnd, n_out);
+                        if powered {
+                            // IR LED + LM393 draws ~15 mA at 5V
+                            stamp_conductance(ws, n, &net_to_var, n_vcc, n_gnd, 1.0 / 330.0);
+                            let detected = reactive
+                                .and_then(|r| r.motion_detected.get(&comp.id).copied())
+                                .unwrap_or_else(|| comp.param("motion_test").unwrap_or(0.0) >= 0.5);
+                            let v_target = if detected { v_sup } else { 0.0 };
+                            let g_out = 1.0 / 100.0;
+                            stamp_conductance(ws, n, &net_to_var, n_out, sens_ref, g_out);
+                            stamp_current_source(ws, &net_to_var, n_out, sens_ref, g_out * v_target);
+                        } else {
+                            stamp_conductance(ws, n, &net_to_var, n_vcc, n_gnd, 1e-6);
+                            stamp_conductance(ws, n, &net_to_var, n_out, sens_ref, 1e-6);
+                        }
+                    }
+                    ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => {
+                        let n_vcc = net_for(netlist, comp.id, PinId(1));
+                        let n_out = net_for(netlist, comp.id, PinId(2));
+                        let n_gnd = net_for(netlist, comp.id, PinId(3));
+                        let v_sup = voltage_of(n_vcc, &net_to_var, &prev_x)
+                            - voltage_of(n_gnd, &net_to_var, &prev_x);
+                        let powered = n_vcc.is_some() && n_gnd.is_some() && v_sup >= 4.2;
+                        let sens_ref = local_ref_net(netlist, n_gnd, n_out);
+                        if powered {
+                            // HC-SR501 quiescent ~65 uA at 5V
+                            stamp_conductance(ws, n, &net_to_var, n_vcc, n_gnd, 1.0 / 75_000.0);
+                            let detected = reactive
+                                .and_then(|r| r.motion_detected.get(&comp.id).copied())
+                                .unwrap_or_else(|| comp.param("warm_motion").unwrap_or(0.0) >= 0.5);
+                            let v_high = 3.3_f64.min((v_sup - 0.5).max(0.0));
+                            let v_target = if detected { v_high } else { 0.0 };
+                            let g_out = 1.0 / 1_000.0; // HC-SR501 onboard 1 kOhm OUT protection resistor
+                            stamp_conductance(ws, n, &net_to_var, n_out, sens_ref, g_out);
+                            stamp_current_source(ws, &net_to_var, n_out, sens_ref, g_out * v_target);
+                        } else {
+                            stamp_conductance(ws, n, &net_to_var, n_vcc, n_gnd, 1e-7);
+                            stamp_conductance(ws, n, &net_to_var, n_out, sens_ref, 1e-6);
+                        }
                     }
                     ElectricalModelKind::Timer555 => {
                         let n_gnd = net_for(netlist, comp.id, PinId(1));
@@ -1543,9 +1641,16 @@ pub fn solve_mna_nonlinear(
                             }
                         }
                     }
-                    ElectricalModelKind::DigitalGate(_) | ElectricalModelKind::Timer555 => {
+                    ElectricalModelKind::DigitalGate(_)
+                    | ElectricalModelKind::Timer555
+                    | ElectricalModelKind::SensorActuator(
+                        TransducerKind::OpticalMotion | TransducerKind::PirMotion,
+                    ) => {
                         let out_pin = match def.electrical.model {
-                            ElectricalModelKind::DigitalGate(GateKind::Not) => PinId(2),
+                            ElectricalModelKind::DigitalGate(GateKind::Not)
+                            | ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => {
+                                PinId(2)
+                            }
                             ElectricalModelKind::Timer555 => PinId(3),
                             _ => PinId(3),
                         };
@@ -1731,13 +1836,15 @@ pub fn solve_mna_nonlinear(
             let i_deliv = -ws.x[b_idx];
             let was_cc = cc_limited.get(&comp.id).copied().unwrap_or(false);
 
-            if !was_cc && i_deliv > i_lim + 1e-5 {
+            let i_tol = (i_lim * 1e-6).max(1e-6);
+            let v_tol = (v_set.abs() * 1e-6).max(1e-5);
+            if !was_cc && i_deliv > i_lim + i_tol {
                 cc_limited.insert(comp.id, true);
                 cc_changed = true;
             } else if was_cc {
                 let vp = voltage_of(net_for(netlist, comp.id, PinId(2)), &net_to_var, &ws.x);
                 let vn = voltage_of(net_for(netlist, comp.id, PinId(1)), &net_to_var, &ws.x);
-                if (vp - vn) > v_set + 1e-4 {
+                if (vp - vn) > v_set + v_tol {
                     cc_limited.insert(comp.id, false);
                     cc_changed = true;
                 }
@@ -1759,6 +1866,7 @@ pub fn solve_mna_nonlinear(
 
     let mut component_readings = HashMap::new();
     let mut timer555_next_q = HashMap::new();
+    let mut xfmr_next_im = HashMap::new();
     let mut uno_telemetry = HashMap::new();
     let mut total_power_watts = 0.0;
 
@@ -1816,7 +1924,11 @@ pub fn solve_mna_nonlinear(
                 }
             }
             ElectricalModelKind::SensorActuator(TransducerKind::Photoresistor) => {
-                let light = comp.param("illumination").unwrap_or(60.0).clamp(0.0, 100.0);
+                let ambient = comp.param("illumination").unwrap_or(60.0).clamp(0.0, 100.0);
+                let optical = reactive
+                    .and_then(|r| r.ldr_optical_pct.get(&comp.id).copied())
+                    .unwrap_or(0.0);
+                let light = (ambient + optical).clamp(0.0, 100.0);
                 let r = 250.0 + (1.0 - light / 100.0).powi(2) * 100_000.0;
                 let dv = v1 - v2;
                 let i = dv / r;
@@ -1832,6 +1944,68 @@ pub fn solve_mna_nonlinear(
                     motor_speed: 0.0,
                     motor_rpm: 0.0,
                     logic_high: false,
+                    reg_status: None,
+                }
+            }
+            ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion) => {
+                let v_vcc = v1;
+                let v_gnd = v2;
+                let v_out = net_for(netlist, comp.id, PinId(3))
+                    .and_then(|nid| node_voltages.get(&nid).copied())
+                    .unwrap_or(0.0);
+                let v_sup = v_vcc - v_gnd;
+                let powered = net_for(netlist, comp.id, PinId(1)).is_some()
+                    && net_for(netlist, comp.id, PinId(2)).is_some()
+                    && v_sup >= 2.8;
+                let detected = powered
+                    && reactive
+                        .and_then(|r| r.motion_detected.get(&comp.id).copied())
+                        .unwrap_or_else(|| comp.param("motion_test").unwrap_or(0.0) >= 0.5);
+                let i_sup = if powered { v_sup / 330.0 } else { 0.0 };
+                let p = (v_sup * i_sup).max(0.0);
+                total_power_watts += p;
+                ComponentDcReading {
+                    voltage_drop: v_sup,
+                    current_amps: i_sup,
+                    power_watts: p,
+                    led_brightness: if detected { 1.0 } else { 0.0 },
+                    over_current_limit: v_sup > 7.0 || v_sup < -0.3,
+                    current_limited: false,
+                    motor_speed: 0.0,
+                    motor_rpm: 0.0,
+                    logic_high: detected && (v_out - v_gnd) >= 2.0,
+                    reg_status: None,
+                }
+            }
+            ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => {
+                let v_vcc = v1;
+                let v_out = v2;
+                let v_gnd = net_for(netlist, comp.id, PinId(3))
+                    .and_then(|nid| node_voltages.get(&nid).copied())
+                    .unwrap_or(0.0);
+                let v_sup = v_vcc - v_gnd;
+                let powered = net_for(netlist, comp.id, PinId(1)).is_some()
+                    && net_for(netlist, comp.id, PinId(3)).is_some()
+                    .then_some(())
+                    .is_some()
+                    && v_sup >= 4.2;
+                let detected = powered
+                    && reactive
+                        .and_then(|r| r.motion_detected.get(&comp.id).copied())
+                        .unwrap_or_else(|| comp.param("warm_motion").unwrap_or(0.0) >= 0.5);
+                let i_sup = if powered { v_sup / 75_000.0 } else { 0.0 };
+                let p = (v_sup * i_sup).max(0.0);
+                total_power_watts += p;
+                ComponentDcReading {
+                    voltage_drop: v_sup,
+                    current_amps: i_sup,
+                    power_watts: p,
+                    led_brightness: if detected { 1.0 } else { 0.0 },
+                    over_current_limit: v_sup > 22.0 || v_sup < -0.3,
+                    current_limited: false,
+                    motor_speed: 0.0,
+                    motor_rpm: 0.0,
+                    logic_high: detected && (v_out - v_gnd) >= 2.0,
                     reg_status: None,
                 }
             }
@@ -1981,7 +2155,8 @@ pub fn solve_mna_nonlinear(
                         current_amps: i_delivered,
                         power_watts: dv * i_delivered,
                         led_brightness: 0.0,
-                        over_current_limit: limited || i_delivered.abs() > i_limit + 1e-4,
+                        over_current_limit: limited
+                            || i_delivered.abs() > i_limit + (i_limit * 1e-4).max(1e-4),
                         current_limited: limited,
                         motor_speed: 0.0,
                         motor_rpm: 0.0,
@@ -2026,6 +2201,7 @@ pub fn solve_mna_nonlinear(
             ElectricalModelKind::Transformer => {
                 let b_idx = branch_lookup[&comp.id];
                 let i_sec = ws.x[b_idx];
+                let v_pri = v1 - v2;
                 let v3 = net_for(netlist, comp.id, PinId(3))
                     .and_then(|nid| node_voltages.get(&nid).copied())
                     .unwrap_or(0.0);
@@ -2033,6 +2209,16 @@ pub fn solve_mna_nonlinear(
                     .and_then(|nid| node_voltages.get(&nid).copied())
                     .unwrap_or(0.0);
                 let v_sec = v3 - v4;
+                if let Some(st) = reactive.and_then(|r| r.xfmr_stamps.get(&comp.id).copied()) {
+                    let turns = comp.param("turns_ratio").unwrap_or(10.0).max(0.01);
+                    let coupling = (comp.param("coupling").unwrap_or(99.0) / 100.0).clamp(0.1, 1.0);
+                    let c = coupling / turns;
+                    let g_m = st.dt_sec / st.l_m.max(0.05);
+                    let alpha = 1.0 / (1.0 + st.r_p * g_m);
+                    let v_core = alpha * v_pri - alpha * st.r_p * st.i_m_prev - alpha * st.r_p * c * i_sec;
+                    let i_m_next = st.i_m_prev + g_m * v_core;
+                    xfmr_next_im.insert(comp.id, i_m_next);
+                }
                 ComponentDcReading {
                     voltage_drop: v_sec,
                     current_amps: i_sec,
@@ -2042,7 +2228,7 @@ pub fn solve_mna_nonlinear(
                     current_limited: false,
                     motor_speed: 0.0,
                     motor_rpm: 0.0,
-                    logic_high: (v1 - v2).abs() > 0.2 || v_sec.abs() > 0.1,
+                    logic_high: v_pri.abs() > 0.2 || v_sec.abs() > 0.1,
                     reg_status: None,
                 }
             }
@@ -2914,6 +3100,7 @@ pub fn solve_mna_nonlinear(
         multimeter_shunt_current,
         timer555_next_q,
         uno_telemetry,
+        xfmr_next_im,
     })
 }
 
@@ -3282,6 +3469,18 @@ pub fn component_dissipated_power_watts(
         | ElectricalModelKind::AcVoltageSource => {
             let r_int = comp.param("r_internal").unwrap_or(0.05).max(0.0);
             (reading.current_amps * reading.current_amps * r_int).max(0.0)
+        }
+        ElectricalModelKind::Transformer => {
+            // Core eddy/hysteresis + copper loss (~6% of transferred VA + I_sec^2 * R_s)
+            let r_s = crate::core::variants::resolve_variant(
+                comp.def_id,
+                comp.variant_index,
+                comp.size_scale,
+            )
+            .and_then(|v| v.winding_r_ohms)
+            .unwrap_or(0.25);
+            (0.06 * reading.power_watts + reading.current_amps * reading.current_amps * r_s)
+                .max(0.0)
         }
         _ => reading.power_watts.max(0.0),
     }

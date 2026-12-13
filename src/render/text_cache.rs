@@ -130,10 +130,6 @@ impl<'tex> TextCache<'tex> {
         }
     }
 
-    pub fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
     pub fn measure(
         &self,
         fonts: &mut FontBank<'_>,

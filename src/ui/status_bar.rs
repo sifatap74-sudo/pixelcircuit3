@@ -2,13 +2,13 @@ use pixelcircuit::core::catalog::ComponentCatalog;
 use sdl2::rect::{Point, Rect};
 use sdl2::render::WindowCanvas;
 
-use crate::app::state::{AppState, SimStatus, WidgetId};
+use crate::app::state::{AppState, SimStatus};
 use crate::render::iso::IsoCamera;
 use crate::render::text_cache::{FontBank, FontRole, TextCache};
-use crate::ui::hit_map::{HitMap, WidgetAction};
+use crate::ui::hit_map::HitMap;
 use crate::ui::theme::{
-    self, ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, BG_PANEL_HEADER, BORDER_STRONG, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, ACCENT_AMBER, ACCENT_GREEN, ACCENT_RED, BG_PANEL_HEADER, BORDER_SUBTLE, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -18,7 +18,7 @@ pub fn render_status_bar(
     catalog: &ComponentCatalog,
     state: &AppState,
     camera: &IsoCamera,
-    hit_map: &mut HitMap,
+    _hit_map: &mut HitMap,
     fonts: &mut FontBank<'_>,
     text_cache: &mut TextCache<'_>,
     frame: u64,
@@ -153,30 +153,6 @@ pub fn render_status_bar(
         frame,
     )?;
 
-    // Bottom-right window resize grip (for borderless window)
-    let grip_rect = Rect::new(
-        bar_rect.x() + bar_rect.width() as i32 - 14,
-        bar_rect.y() + 4,
-        14,
-        bar_rect.height().saturating_sub(4),
-    );
-    canvas.set_draw_color(if state.hovered_widget == Some(WidgetId::WindowResizeGrip) {
-        ACCENT_AMBER
-    } else {
-        BORDER_STRONG
-    });
-    for off in [3i32, 7, 11] {
-        canvas.draw_line(
-            Point::new(grip_rect.x() + off, bar_rect.y() + bar_rect.height() as i32 - 2),
-            Point::new(bar_rect.x() + bar_rect.width() as i32 - 2, bar_rect.y() + bar_rect.height() as i32 - 14 + off),
-        )?;
-    }
-    hit_map.push(
-        grip_rect,
-        WidgetId::WindowResizeGrip,
-        WidgetAction::StartWindowResize,
-    );
-
     let right_text = format!(
         "Comps: {}  Wires: {}  |  Grid ({}, {})  Zoom {}%",
         state.topology.components().len(),
@@ -186,7 +162,7 @@ pub fn render_status_bar(
         camera.zoom_percent(),
     );
     let (rw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 11, &right_text)?;
-    let rx = bar_rect.x() + bar_rect.width() as i32 - rw as i32 - 22;
+    let rx = bar_rect.x() + bar_rect.width() as i32 - rw as i32 - 12;
     if rx > bar_rect.x() + 340 {
         text_cache.draw(
             canvas,

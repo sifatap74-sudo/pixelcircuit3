@@ -53,21 +53,42 @@ This document defines mandatory rules and collaboration protocols for **all AI c
 
 ---
 
-## 2. Multi-Account Collaboration Protocol (Google Antigravity)
+## 2. Shared Source of Truth & GitHub Workflow
 
-This repository is intended for shared development across **multiple separate Google Antigravity accounts**.
+GitHub is the shared source of truth across separate Google AI Studio imports and accounts. Separate imports do **not** synchronize automatically; work becomes visible to other accounts only after it is committed and pushed to GitHub and retrieved by the receiving account.
 
-> **Important Workspace Fact:** As of the current baseline, **no `.git` repository exists** inside `/app/applet`. Without version control branches/merges, concurrent edits by two accounts carry high overwrite risk.
+> **Current Workspace Notice:** As of this setup, **no `.git` repository or GitHub remote is configured** inside `/app/applet`. Until a GitHub remote is initialized and connected, treat this workspace as an unsynchronized local copy, never fabricate commit/push status, and flag synchronization status explicitly in `TASK_HANDOFF.md`.
 
-### Rules to Avoid Conflicting Simultaneous Modifications
+### Mandatory Git Rules
+1. Work on the designated shared repository; never force-push, reset to an older commit to resolve conflicts, or silently discard uncommitted work.
+2. Check `git status`, current branch, latest local commit, and remote state before starting new work, and retrieve remote changes safely when authorized.
+3. Never assume another account has not edited or pushed to the repository.
+4. Before handing off: inspect all modified files, run relevant tests, update documentation and `TASK_HANDOFF.md`, commit completed work when appropriate, check if the remote moved, and push when authorized and possible.
+5. If GitHub synchronization fails or `.git` is missing, explain the exact failure and record the real synchronization state—never pretend a change was pushed.
+6. Never commit `.env`, `.env.*`, API keys, passwords, tokens, or secrets.
+
+---
+
+## 3. Small, Independent Tasks & Quality Standards
+
+Break large features into small, independently verifiable checkpoints (architecture -> core logic -> integration -> edge-case tests -> polish -> documentation).
+
+1. **Standard Execution Loop**: Understand objective -> inspect relevant code & tests -> make the smallest meaningful edit -> test -> fix newly introduced issues -> review -> update docs -> update `TASK_HANDOFF.md` -> save/commit checkpoint.
+2. **Quality Guardrails**: Preserve existing functionality, avoid unnecessary dependencies or duplicate implementations, consider performance on lower-end hardware, avoid broken intermediate states, never claim unfinished work is complete, and never claim tests passed unless actually executed after the final edit.
+
+---
+
+## 4. Multi-Account Conflict Prevention & Module Seams
+
+This repository is shared across **multiple separate Google Antigravity / AI Studio accounts**.
 
 1. **Check & Claim Before Starting**
-   - Read `CURRENT_STATE.md` first.
-   - Check the **Active / Claimed Work** section before touching files. If another account has an active claim overlapping your target files, coordinate or choose a disjoint subsystem.
-   - Record your session's target scope and touched modules in `CURRENT_STATE.md` when handing off.
+   - Read `TASK_HANDOFF.md` and `CURRENT_STATE.md` before touching any file.
+   - Only one account should own a given active task at a time. Communicate active scope and touched files in `TASK_HANDOFF.md`.
+   - If another account already completed the task, verify it in code/tests and move to the next unfinished task. If histories diverge or conflicts occur, investigate carefully without deleting valid work.
 
 2. **Work Along Natural Module Seams**
-   Assign parallel tasks to **disjoint module domains** wherever possible:
+   Assign concurrent tasks to **disjoint module domains** whenever possible:
    - **Domain A — Core Topology, Catalog & Persistence**: `src/core/*` (`catalog.rs`, `datasheet.rs`, `electrical.rs`, `netlist.rs`, `persistence.rs`, `explanations.rs`)
    - **Domain B — Analog/Mixed-Signal MNA & Transient Engine**: `src/sim/{linear,workspace,dc,transient,probes}.rs`
    - **Domain C — AVR / MCU Emulation & Toolchain**: `src/sim/avr/*`, `src/sim/mcu_toolchain.rs`
@@ -78,9 +99,44 @@ This repository is intended for shared development across **multiple separate Go
    - `src/lib.rs` exposes only `pub mod core;` and `pub mod sim;`. Keep headless electrical, AVR, and persistence logic inside `core` and `sim` so integration tests (`tests/*.rs`) continue to run without requiring an SDL2 window or display server.
    - Keep SDL2 rendering and event handling in `src/app/`, `src/render/`, `src/ui/`, and `src/main.rs`.
 
-4. **Session Handoff Checklist**
-   Before ending any Antigravity session:
-   - [ ] `cargo test --all-targets` passes cleanly after final edits (or exact failure is documented in `CURRENT_STATE.md`).
-   - [ ] `cargo build --bin pixelcircuit` succeeds without new warnings or errors.
-   - [ ] `CURRENT_STATE.md` updated with changed files, test counts, new limitations/decisions, and next recommended task.
-   - [ ] `CHANGELOG.md` (and `ROADMAP.md` / `ARCHITECTURE.md` if applicable) updated truthfully.
+---
+
+## 5. Shared Handoff (`TASK_HANDOFF.md`), Usage-Limit & Continuation Protocol
+
+All essential progress must be recoverable from **GitHub + existing docs + `TASK_HANDOFF.md` + a continuation prompt**, never from an AI account's private chat memory.
+
+### Automatic Usage-Limit & Checkpoint Behavior
+- Save checkpoints, run checks, update `TASK_HANDOFF.md`, and commit/push after every meaningful completed task.
+- Before starting a large task, ensure the previous checkpoint is saved and split the work if needed.
+- If approaching a usage limit (never claim to know exact remaining quota unless exposed by the platform):
+  1. Stop accepting large new tasks; finish the smallest safe unit in progress.
+  2. Save completed work, run relevant tests, and update `TASK_HANDOFF.md`.
+  3. Synchronize with GitHub if safe and possible.
+  4. Output a complete, copy-ready **Continuation Prompt** using the template in `TASK_HANDOFF.md` (never just "continue from where I stopped").
+
+### Rules for the Receiving Account
+Before writing any code when taking over from a continuation prompt:
+1. Read the continuation prompt, `AGENTS.md`, `TASK_HANDOFF.md`, `CURRENT_STATE.md`, and relevant sections of `ROADMAP.md` and `ARCHITECTURE.md`.
+2. Inspect actual project files, `git status`, branch, latest local/remote commits, and pull/sync safely.
+3. Verify the handoff against actual code and tests—never trust a handoff claim blindly, never repeat completed work, and investigate discrepancies before editing.
+
+---
+
+## 6. Documentation Responsibilities
+
+Keep each root file faithful to its distinct role (do not duplicate files or delete valid entries):
+- `AGENTS.md`: Permanent development rules and multi-account collaboration workflow.
+- `TASK_HANDOFF.md`: Active multi-account handoff record, exact stopping point, Git sync state, and continuation prompt template.
+- `CURRENT_STATE.md`: Compact technical baseline, verified test/build status, known limitations, and next logical task.
+- `ROADMAP.md`: Audited completed, in-progress, and planned features.
+- `CHANGELOG.md`: Verifiable change history (never fabricated).
+- `ARCHITECTURE.md`: Verified system design, module map, and solver pipeline.
+- `README.md`: Project overview and local build/run instructions.
+
+### Session Handoff Checklist
+Before ending any session:
+- [ ] `cargo test --all-targets` and `cargo build --bin pixelcircuit` executed and recorded truthfully (or exact blocker stated).
+- [ ] `TASK_HANDOFF.md` and `CURRENT_STATE.md` updated with changed files, test results, exact stopping point, Git state, and next steps.
+- [ ] `CHANGELOG.md` (and `ROADMAP.md` / `ARCHITECTURE.md` if applicable) updated truthfully.
+- [ ] Continuation prompt generated if handing off or approaching usage limits.
+

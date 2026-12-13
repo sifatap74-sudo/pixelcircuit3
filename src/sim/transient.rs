@@ -6,17 +6,19 @@ use crate::core::datasheet::{
     step_lumped_thermal_c,
 };
 use crate::core::electrical::{
-    component_ratings, compute_component_stress_thermal, effective_thermal_ratings,
-    ElectricalModelKind,
+    component_ratings_for_variant, compute_component_stress_thermal_for_variant,
+    effective_thermal_ratings, ElectricalModelKind,
 };
 use crate::core::netlist::{CompiledNetlist, NetId};
 use crate::core::topology::{ComponentId, TopologyStore};
+use crate::core::variants::resolve_variant;
 use crate::sim::avr::{UnoPowerSource, UnoR3Runtime};
 use crate::sim::dc::{
     component_dissipated_power_watts, solve_mna_nonlinear, DcSolution, ReactiveHistory,
-    TransientCapStamp, TransientIndStamp,
+    TransientCapStamp, TransientIndStamp, TransientXfmrStamp,
 };
 use crate::sim::linear::SimError;
+use crate::sim::optics::{compute_optical_field, evaluate_motion_sensors, OpticalFieldResult};
 use crate::sim::probes::OscilloscopeBuffer;
 use crate::sim::workspace::SolverWorkspace;
 
@@ -25,10 +27,14 @@ pub struct TransientEngine {
     pub time_sec: f64,
     pub cap_prev_v: HashMap<ComponentId, f64>,
     pub ind_prev_i: HashMap<ComponentId, f64>,
+    pub xfmr_prev_im: HashMap<ComponentId, f64>,
     pub timer555_q: HashMap<ComponentId, bool>,
     pub motor_bemf: HashMap<ComponentId, f64>,
     pub reg_thermal_shutdown: HashMap<ComponentId, bool>,
     pub uno_runtimes: HashMap<ComponentId, UnoR3Runtime>,
+    pub pir_hold_remaining: HashMap<ComponentId, f64>,
+    pub prev_temps: HashMap<ComponentId, f64>,
+    pub optical_field: OpticalFieldResult,
     pub dmm_ac_samples: VecDeque<(f64, f64)>,
     pub scope: OscilloscopeBuffer,
     pub last_solution: Option<DcSolution>,
@@ -40,10 +46,14 @@ impl TransientEngine {
             time_sec: 0.0,
             cap_prev_v: HashMap::new(),
             ind_prev_i: HashMap::new(),
+            xfmr_prev_im: HashMap::new(),
             timer555_q: HashMap::new(),
             motor_bemf: HashMap::new(),
             reg_thermal_shutdown: HashMap::new(),
             uno_runtimes: HashMap::new(),
+            pir_hold_remaining: HashMap::new(),
+            prev_temps: HashMap::new(),
+            optical_field: OpticalFieldResult::default(),
             dmm_ac_samples: VecDeque::with_capacity(256),
             scope: OscilloscopeBuffer::default(),
             last_solution: None,
@@ -58,9 +68,13 @@ impl TransientEngine {
         self.time_sec = 0.0;
         self.cap_prev_v.clear();
         self.ind_prev_i.clear();
+        self.xfmr_prev_im.clear();
         self.timer555_q.clear();
         self.motor_bemf.clear();
         self.reg_thermal_shutdown.clear();
+        self.pir_hold_remaining.clear();
+        self.prev_temps.clear();
+        self.optical_field = OpticalFieldResult::default();
         for rt in self.uno_runtimes.values_mut() {
             rt.cpu.reset();
             rt.serial_console.clear();
@@ -138,6 +152,9 @@ impl TransientEngine {
             time_sec: next_time,
             cap_stamps: HashMap::new(),
             ind_stamps: HashMap::new(),
+            xfmr_stamps: HashMap::new(),
+            ldr_optical_pct: HashMap::new(),
+            motion_detected: HashMap::new(),
             timer555_q: self.timer555_q.clone(),
             motor_bemf: self.motor_bemf.clone(),
             reg_thermal_shutdown: HashMap::new(),
@@ -218,6 +235,29 @@ impl TransientEngine {
                         TransientIndStamp {
                             r_eq: l_dt + r_w,
                             v_hist: -l_dt * i_prev,
+                        },
+                    );
+                }
+                ElectricalModelKind::Transformer => {
+                    let variant =
+                        resolve_variant(comp.def_id, comp.variant_index, comp.size_scale);
+                    let r_w = variant
+                        .and_then(|v| v.winding_r_ohms)
+                        .unwrap_or(0.25)
+                        .max(0.05);
+                    let l_m = variant
+                        .and_then(|v| v.magnetizing_l_h)
+                        .unwrap_or(2.0)
+                        .max(0.05);
+                    let i_m_prev = self.xfmr_prev_im.get(&comp.id).copied().unwrap_or(0.0);
+                    history.xfmr_stamps.insert(
+                        comp.id,
+                        TransientXfmrStamp {
+                            r_p: r_w,
+                            r_s: r_w,
+                            l_m,
+                            dt_sec: dt,
+                            i_m_prev,
                         },
                     );
                 }
@@ -340,9 +380,101 @@ impl TransientEngine {
             history.uno_snapshots.insert(comp.id, rt.electrical_snapshot());
         }
 
-        let sol = solve_mna_nonlinear(topology, netlist, catalog, ws, Some(&history))?;
+        // Compute coupled optical irradiance & motion sensor field from previous electrical state
+        let mut prev_led_currents: HashMap<ComponentId, f64> = HashMap::new();
+        let mut prev_motor_rpms: HashMap<ComponentId, f64> = HashMap::new();
+        if let Some(prev) = self.last_solution.as_ref() {
+            for comp in topology.components() {
+                if let (Some(def), Some(r)) =
+                    (catalog.by_id(comp.def_id), prev.component_readings.get(&comp.id))
+                {
+                    match def.electrical.model {
+                        ElectricalModelKind::Led(_) => {
+                            prev_led_currents.insert(comp.id, r.current_amps);
+                        }
+                        ElectricalModelKind::DcMotor => {
+                            prev_motor_rpms.insert(comp.id, r.motor_rpm);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut optics = compute_optical_field(topology, catalog, &prev_led_currents);
+        optics.motion_detected = evaluate_motion_sensors(
+            topology,
+            catalog,
+            &prev_motor_rpms,
+            &self.prev_temps,
+            dt_sec,
+            &mut self.pir_hold_remaining,
+        );
+        history.ldr_optical_pct = optics.ldr_optical_pct.clone();
+        history.motion_detected = optics.motion_detected.clone();
+
+        let was_first_step = self.last_solution.is_none();
+        let mut sol = solve_mna_nonlinear(topology, netlist, catalog, ws, Some(&history))?;
+
+        // On first solve step, if LEDs/motors energized immediately and optical/motion sensors exist,
+        // perform one coupled optical/motion refresh pass so step #1 converges immediately.
+        if was_first_step {
+            let has_transducer = topology.components().iter().any(|c| {
+                catalog.by_id(c.def_id).is_some_and(|d| {
+                    matches!(
+                        d.electrical.model,
+                        ElectricalModelKind::SensorActuator(
+                            crate::core::electrical::TransducerKind::Photoresistor
+                                | crate::core::electrical::TransducerKind::OpticalMotion
+                                | crate::core::electrical::TransducerKind::PirMotion
+                        )
+                    )
+                })
+            });
+            if has_transducer {
+                let mut now_leds = HashMap::new();
+                let mut now_motors = HashMap::new();
+                for comp in topology.components() {
+                    if let (Some(def), Some(r)) =
+                        (catalog.by_id(comp.def_id), sol.component_readings.get(&comp.id))
+                    {
+                        match def.electrical.model {
+                            ElectricalModelKind::Led(_) => {
+                                now_leds.insert(comp.id, r.current_amps);
+                            }
+                            ElectricalModelKind::DcMotor => {
+                                now_motors.insert(comp.id, r.motor_rpm);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let mut optics2 = compute_optical_field(topology, catalog, &now_leds);
+                optics2.motion_detected = evaluate_motion_sensors(
+                    topology,
+                    catalog,
+                    &now_motors,
+                    &self.prev_temps,
+                    0.0,
+                    &mut self.pir_hold_remaining,
+                );
+                if optics2.ldr_optical_pct != history.ldr_optical_pct
+                    || optics2.motion_detected != history.motion_detected
+                {
+                    history.ldr_optical_pct = optics2.ldr_optical_pct.clone();
+                    history.motion_detected = optics2.motion_detected.clone();
+                    optics = optics2;
+                    sol = solve_mna_nonlinear(topology, netlist, catalog, ws, Some(&history))?;
+                }
+            }
+        }
+
         self.time_sec = next_time;
         self.timer555_q = sol.timer555_next_q.clone();
+        self.xfmr_prev_im = sol.xfmr_next_im.clone();
+        self.optical_field = optics;
+        for comp in topology.components() {
+            self.prev_temps.insert(comp.id, comp.temp_c);
+        }
 
         // Update reactive history and oscilloscope probe sample.
         let mut scope_voltage: Option<f64> = None;
@@ -350,6 +482,7 @@ impl TransientEngine {
             if comp.damaged {
                 self.cap_prev_v.remove(&comp.id);
                 self.ind_prev_i.remove(&comp.id);
+                self.xfmr_prev_im.remove(&comp.id);
                 self.motor_bemf.remove(&comp.id);
                 continue;
             }
@@ -490,7 +623,18 @@ pub fn advance_component_damage(
     let mut damaged_any_new = false;
 
     for idx in 0..topology.components().len() {
-        let (id, def_id, designator, prev_damage, prev_damaged, prev_temp, params_copy, p_diss) = {
+        let (
+            id,
+            def_id,
+            designator,
+            variant_index,
+            size_scale,
+            prev_damage,
+            prev_damaged,
+            prev_temp,
+            params_copy,
+            p_diss,
+        ) = {
             let c = &topology.components()[idx];
             let Some(def) = catalog.by_id(c.def_id) else {
                 continue;
@@ -521,6 +665,8 @@ pub fn advance_component_damage(
                 c.id,
                 c.def_id,
                 c.designator.clone(),
+                c.variant_index,
+                c.size_scale,
                 c.damage,
                 c.damaged,
                 c.temp_c,
@@ -548,8 +694,11 @@ pub fn advance_component_damage(
             .and_then(|th| step_lumped_thermal_c(prev_temp, ambient, p_diss, dt, th))
             .unwrap_or(ambient);
 
-        let stress_opt = compute_component_stress_thermal(
+        let stress_opt = compute_component_stress_thermal_for_variant(
             def.electrical.model,
+            def_id,
+            variant_index,
+            size_scale,
             &params_copy,
             def.electrical.max_power_watts,
             reading.voltage_drop,
@@ -563,8 +712,11 @@ pub fn advance_component_damage(
         );
 
         let (next_damage, next_damaged) = if let Some(stress) = stress_opt {
-            let ratings = component_ratings(
+            let ratings = component_ratings_for_variant(
                 def.electrical.model,
+                def_id,
+                variant_index,
+                size_scale,
                 &params_copy,
                 def.electrical.max_power_watts,
             );
@@ -596,6 +748,11 @@ pub fn advance_component_damage(
             ) {
                 // Regulators enter recoverable thermal shutdown at T >= 150 C instead of permanent burnout;
                 // only hard electrical faults (Vin > Abs Max or reverse bias) permanently damage the IC.
+                (prev_damage - dt * 0.04).max(0.0)
+            } else if def.electrical.model == ElectricalModelKind::BenchPowerSupply
+                && stress.utilization <= 1.005
+            {
+                // Bench supply electronic CC foldback protects the output stage within rated 0-200V / 0.001-1000A bounds.
                 (prev_damage - dt * 0.04).max(0.0)
             } else if let (true, Some(tj_max)) = (has_thermal_mass, tj_max_opt) {
                 if next_temp >= tj_max {

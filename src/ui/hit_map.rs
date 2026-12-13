@@ -1,17 +1,14 @@
+use pixelcircuit::core::topology::ComponentId;
 use sdl2::rect::Rect;
 
 use crate::app::state::{
     BottomTab, InspectorTab, MultimeterMode, ProbePolarity, SplitterKind, ToolMode, TopMenu,
     UnoTextField, WidgetId,
 };
+use crate::ui::controls::ValueSliderTarget;
 
 #[derive(Debug, Clone, Copy)]
 pub enum WidgetAction {
-    StartWindowDrag,
-    WindowMinimize,
-    WindowMaximizeRestore,
-    WindowClose,
-    StartWindowResize,
     ToggleMenu(TopMenu),
     TriggerMenuItem(TopMenu, usize),
     ToggleDrawer,
@@ -24,6 +21,8 @@ pub enum WidgetAction {
     RepairSelectedComponent,
     RepairAllDamaged,
     StepSelectedSize(i32),
+    StartLibraryScrollDrag,
+    StartValueSliderDrag(ValueSliderTarget),
     SelectTool(ToolMode),
     SelectWireColor(usize),
     ToggleSimRun,
@@ -34,7 +33,6 @@ pub enum WidgetAction {
     FocusSearch,
     ClearSearch,
     ToggleCategory(usize),
-    SelectCatalogItem(usize),
     StartCatalogDrag(usize),
     SelectInspectorTab(InspectorTab),
     RotateCcw,
@@ -74,6 +72,7 @@ pub enum WidgetAction {
     UnoFocusField(UnoTextField),
     UnoSendSerial,
     UnoClearSerial,
+    SelectOverlapComponent(ComponentId),
     StartSplitter(SplitterKind),
 }
 

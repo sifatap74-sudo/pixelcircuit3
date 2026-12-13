@@ -1,13 +1,15 @@
 use pixelcircuit::core::breadboard::BreadboardId;
-use pixelcircuit::core::catalog::ComponentCatalog;
+use pixelcircuit::core::catalog::{ComponentCatalog, ComponentDef};
 use pixelcircuit::core::coord::{GridPos, GridRect};
 use pixelcircuit::core::electrical::{
-    clamp_size_scale, compute_component_stress_thermal, effective_thermal_ratings,
-    ElectricalModelKind, PinDomain, StressLevel,
+    clamp_size_scale, compute_component_stress_thermal_for_variant, effective_thermal_ratings,
+    ElectricalModelKind, PinDomain, StressLevel, TransducerKind,
 };
+use pixelcircuit::core::variants::resolve_variant;
 use pixelcircuit::core::topology::{
-    BreadboardHoleRef, ComponentId, Endpoint, TerminalRef, WireId,
+    BreadboardHoleRef, ComponentId, ComponentInstance, Endpoint, TerminalRef, WireId,
 };
+use pixelcircuit::sim::optics::{component_forward_dir, component_world_center};
 use sdl2::pixels::Color;
 use sdl2::rect::{Point, Rect};
 use sdl2::render::WindowCanvas;
@@ -114,9 +116,9 @@ pub fn render_workspace(
         let mut screen_pts = Vec::with_capacity(pts.len());
         for (idx, gp) in pts.iter().enumerate() {
             let z_lift = if idx == 0 {
-                endpoint_z_lift(wire.a, state)
+                endpoint_z_lift(wire.a, state, catalog)
             } else if idx + 1 == pts.len() {
-                endpoint_z_lift(wire.b, state)
+                endpoint_z_lift(wire.b, state, catalog)
             } else {
                 0.0
             };
@@ -169,8 +171,11 @@ pub fn render_workspace(
         });
         let ambient_c = state.topology.ambient_temp_c();
         let stress_opt = reading.and_then(|r| {
-            compute_component_stress_thermal(
+            compute_component_stress_thermal_for_variant(
                 def.electrical.model,
+                comp.def_id,
+                comp.variant_index,
+                comp.size_scale,
                 &comp.params,
                 def.electrical.max_power_watts,
                 r.voltage_drop,
@@ -293,6 +298,16 @@ pub fn render_workspace(
         }
         if state.is_selected(Selectable::Component(comp.id)) {
             draw_iso_bounds_outline(canvas, bounds, viewport, camera, lift_z, ACCENT_CYAN)?;
+            draw_selected_optical_or_motion_cone(
+                canvas,
+                viewport,
+                camera,
+                comp,
+                def,
+                catalog,
+                state,
+                lift_px,
+            )?;
         }
         if comp.locked {
             let (lx, ly) =
@@ -304,8 +319,11 @@ pub fn render_workspace(
         if state.stress_view {
             if let Some(st) = stress_opt.or_else(|| {
                 if comp.damaged {
-                    compute_component_stress_thermal(
+                    compute_component_stress_thermal_for_variant(
                         def.electrical.model,
+                        comp.def_id,
+                        comp.variant_index,
+                        comp.size_scale,
                         &comp.params,
                         def.electrical.max_power_watts,
                         0.0,
@@ -396,7 +414,7 @@ pub fn render_workspace(
         if let Some(start_gp) = state.topology.endpoint_world_pos(draft.start, catalog) {
             let mut screen_pts = Vec::with_capacity(draft.waypoints.len() + 2);
             let (sx0, sy0) = camera.world_to_screen(start_gp.x as f32, start_gp.y as f32, viewport);
-            let z0 = (endpoint_z_lift(draft.start, state) * camera.zoom).round() as i32;
+            let z0 = (endpoint_z_lift(draft.start, state, catalog) * camera.zoom).round() as i32;
             screen_pts.push((sx0, sy0 - z0));
 
             for wp in &draft.waypoints {
@@ -409,7 +427,7 @@ pub fn render_workspace(
                     .topology
                     .terminal_world_pos(term, catalog)
                     .unwrap_or(state.cursor_grid);
-                (pos, endpoint_z_lift(Endpoint::Terminal(term), state))
+                (pos, endpoint_z_lift(Endpoint::Terminal(term), state, catalog))
             } else if let Some(href) = state.hovered_hole {
                 let pos = state
                     .topology
@@ -433,6 +451,63 @@ pub fn render_workspace(
         }
     }
 
+    // 5b. Render crisp terminal pin tooltip badge when hovering a pin in Wire / Probe / wire-draft mode.
+    if state.active_tool == ToolMode::Wire
+        || state.active_tool == ToolMode::Probe
+        || state.wire_draft.is_some()
+        || state.floating_dmm.picking_probe.is_some()
+    {
+        if let Some(term) = state.hovered_terminal {
+            if let (Some(comp), Some(gp)) = (
+                state.topology.component(term.component),
+                state.topology.terminal_world_pos(term, catalog),
+            ) {
+                if let Some(def) = catalog.by_id(comp.def_id) {
+                    let lift_px =
+                        (component_z_lift(comp.id, state, catalog) * camera.zoom).round() as i32;
+                    let (px, py_raw) = camera.world_to_screen(gp.x as f32, gp.y as f32, viewport);
+                    let py = py_raw - lift_px;
+                    let pin_name = def
+                        .footprint
+                        .pins
+                        .iter()
+                        .find(|p| p.id == term.pin)
+                        .map_or("Pin", |p| p.name);
+                    let role = def
+                        .electrical
+                        .pins
+                        .iter()
+                        .find(|ep| ep.pin_id == term.pin)
+                        .map_or("", |ep| ep.role);
+                    let badge_txt = if role.is_empty() {
+                        format!("{}:{pin_name}", comp.designator)
+                    } else {
+                        format!("{}:{pin_name} ({role})", comp.designator)
+                    };
+                    let (tw, th) = text_cache.measure(fonts, FontRole::MonoBold, 10, &badge_txt)?;
+                    let bw = tw + 10;
+                    let bh = th + 6;
+                    let bx = (px + 10).clamp(viewport.x() + 4, viewport.x() + viewport.width() as i32 - bw as i32 - 4);
+                    let by = (py - bh as i32 - 6).max(viewport.y() + 4);
+                    let br = Rect::new(bx, by, bw, bh);
+                    theme::fill_rect_color(canvas, br, Color::RGBA(14, 18, 28, 240))?;
+                    theme::draw_rect_color(canvas, br, ACCENT_CYAN)?;
+                    text_cache.draw(
+                        canvas,
+                        fonts,
+                        FontRole::MonoBold,
+                        10,
+                        TEXT_PRIMARY,
+                        &badge_txt,
+                        bx + 5,
+                        by + 3,
+                        frame,
+                    )?;
+                }
+            }
+        }
+    }
+
     // 6. Render ghost placement preview when placing or dragging a component from drawer.
     let active_place_id = state.placement_def_id.or(state.catalog_drag);
     if let Some(def_id) = active_place_id {
@@ -449,10 +524,16 @@ pub fn render_workspace(
                         145,
                     )?;
                 } else {
+                    let raw_ghost_scale = resolve_variant(
+                        def_id,
+                        state.placement_variant_idx,
+                        state.placement_size_scale,
+                    )
+                    .map_or(state.placement_size_scale, |v| v.size_scale);
                     let ghost_scale = clamp_size_scale(
                         def.electrical.model,
                         def.footprint.pins.len(),
-                        state.placement_size_scale,
+                        raw_ghost_scale,
                     );
                     let on_bb = def
                         .footprint
@@ -619,7 +700,7 @@ fn draw_dmm_probe_marker(
     let Some(gp) = state.topology.endpoint_world_pos(ep, catalog) else {
         return Ok(());
     };
-    let z_lift = endpoint_z_lift(ep, state);
+    let z_lift = endpoint_z_lift(ep, state, catalog);
     let (sx, sy0) = camera.world_to_screen(gp.x as f32, gp.y as f32, viewport);
     let sy = sy0 - (z_lift * camera.zoom).round() as i32;
 
@@ -639,11 +720,7 @@ fn draw_dmm_probe_marker(
 }
 
 pub fn breadboard_kind_for_def(def_id: &str) -> Option<pixelcircuit::core::breadboard::BreadboardKind> {
-    match def_id {
-        "breadboard_400" => Some(pixelcircuit::core::breadboard::BreadboardKind::Board400),
-        "breadboard_830" => Some(pixelcircuit::core::breadboard::BreadboardKind::Board830),
-        _ => None,
-    }
+    pixelcircuit::core::breadboard::BreadboardKind::from_def_id(def_id)
 }
 
 pub fn component_z_lift(comp_id: ComponentId, state: &AppState, catalog: &ComponentCatalog) -> f32 {
@@ -673,16 +750,10 @@ pub fn component_z_lift(comp_id: ComponentId, state: &AppState, catalog: &Compon
     0.0
 }
 
-fn endpoint_z_lift(ep: Endpoint, state: &AppState) -> f32 {
+fn endpoint_z_lift(ep: Endpoint, state: &AppState, catalog: &ComponentCatalog) -> f32 {
     match ep {
         Endpoint::BreadboardHole(_) => BREADBOARD_SURFACE_Z,
-        Endpoint::Terminal(t) => {
-            if state.netlist.inserted_into.contains_key(&t) {
-                BREADBOARD_SURFACE_Z
-            } else {
-                0.0
-            }
-        }
+        Endpoint::Terminal(t) => component_z_lift(t.component, state, catalog),
         Endpoint::Junction(_) => 0.0,
     }
 }
@@ -822,7 +893,15 @@ pub fn hit_test_terminal(
     state: &AppState,
     catalog: &ComponentCatalog,
 ) -> Option<TerminalRef> {
-    let max_r2 = (12.0 * camera.zoom.clamp(0.8, 1.8)).powi(2) as i32;
+    let base_radius = if state.active_tool == ToolMode::Wire
+        || state.wire_draft.is_some()
+        || state.floating_dmm.picking_probe.is_some()
+    {
+        16.0
+    } else {
+        13.0
+    };
+    let max_r2 = (base_radius * camera.zoom.clamp(0.8, 1.8)).powi(2) as i32;
     let mut best: Option<(i32, TerminalRef)> = None;
     for comp in state.topology.components().iter().rev() {
         let Some(def) = catalog.by_id(comp.def_id) else {
@@ -890,9 +969,9 @@ pub fn hit_test_wire(
         let mut spts = Vec::with_capacity(pts.len());
         for (idx, gp) in pts.iter().enumerate() {
             let z = if idx == 0 {
-                endpoint_z_lift(wire.a, state)
+                endpoint_z_lift(wire.a, state, catalog)
             } else if idx + 1 == pts.len() {
-                endpoint_z_lift(wire.b, state)
+                endpoint_z_lift(wire.b, state, catalog)
             } else {
                 0.0
             };
@@ -910,36 +989,40 @@ pub fn hit_test_wire(
     None
 }
 
-pub fn hit_test_component(
+pub fn hit_test_components_all(
     sx: i32,
     sy: i32,
     viewport: Rect,
     camera: &IsoCamera,
     state: &AppState,
     catalog: &ComponentCatalog,
-) -> Option<ComponentId> {
+) -> Vec<ComponentId> {
     let mut comp_order: Vec<usize> = (0..state.topology.components().len()).collect();
     comp_order.sort_by_key(|&idx| {
         let c = &state.topology.components()[idx];
         (c.origin.x + c.origin.y, c.id.0)
     });
 
+    let mut hits = Vec::new();
     for idx in comp_order.into_iter().rev() {
         let comp = &state.topology.components()[idx];
         let Some(def) = catalog.by_id(comp.def_id) else {
             continue;
         };
         let lift_px = (component_z_lift(comp.id, state, catalog) * camera.zoom).round() as i32;
-        let (gx, gy) = camera.screen_to_world_f(sx, sy + lift_px + (8.0 * camera.zoom) as i32, viewport);
+        let (gx, gy) =
+            camera.screen_to_world_f(sx, sy + lift_px + (8.0 * camera.zoom) as i32, viewport);
         let bounds =
             def.footprint
                 .world_bounds_scaled(comp.origin, comp.rotation, comp.size_scale);
-        if gx >= bounds.min_x as f32 - 0.65
+        let in_footprint = gx >= bounds.min_x as f32 - 0.65
             && gx <= bounds.max_x as f32 + 0.65
             && gy >= bounds.min_y as f32 - 0.65
-            && gy <= bounds.max_y as f32 + 0.65
-        {
-            return Some(comp.id);
+            && gy <= bounds.max_y as f32 + 0.65;
+
+        if in_footprint {
+            hits.push(comp.id);
+            continue;
         }
         if def.electrical.model == ElectricalModelKind::DcMotor {
             let sz = comp.size_scale.clamp(0.75, 1.65);
@@ -949,12 +1032,26 @@ pub fn hit_test_component(
                 let z_off = (z_probe * sz * camera.zoom).round() as i32;
                 let (ugx, ugy) = camera.screen_to_world_f(sx, sy + lift_px + z_off, viewport);
                 if (ugx - cx).abs() <= half_span && (ugy - cy).abs() <= half_span {
-                    return Some(comp.id);
+                    hits.push(comp.id);
+                    break;
                 }
             }
         }
     }
-    None
+    hits
+}
+
+pub fn hit_test_component(
+    sx: i32,
+    sy: i32,
+    viewport: Rect,
+    camera: &IsoCamera,
+    state: &AppState,
+    catalog: &ComponentCatalog,
+) -> Option<ComponentId> {
+    hit_test_components_all(sx, sy, viewport, camera, state, catalog)
+        .into_iter()
+        .next()
 }
 
 pub fn hit_test_breadboard(
@@ -1037,4 +1134,115 @@ fn dist_sq_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let qx = a.0 + t * dx;
     let qy = a.1 + t * dy;
     (px - qx).powi(2) + (py - qy).powi(2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_selected_optical_or_motion_cone(
+    canvas: &mut WindowCanvas,
+    viewport: Rect,
+    camera: &IsoCamera,
+    comp: &ComponentInstance,
+    def: &ComponentDef,
+    catalog: &ComponentCatalog,
+    state: &AppState,
+    lift_px: i32,
+) -> Result<(), String> {
+    let (half_angle_deg, range_grid, col_outline, col_ray) = match def.electrical.model {
+        ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion) => {
+            let range = comp.param("range_grid").unwrap_or(14.0).clamp(3.0, 40.0) as f32;
+            let active = state
+                .transient
+                .optical_field
+                .motion_detected
+                .get(&comp.id)
+                .copied()
+                .unwrap_or(false);
+            let c1 = if active {
+                Color::RGBA(74, 222, 128, 190)
+            } else {
+                Color::RGBA(56, 189, 248, 160)
+            };
+            let c2 = if active {
+                Color::RGBA(74, 222, 128, 70)
+            } else {
+                Color::RGBA(56, 189, 248, 55)
+            };
+            (20.0_f32, range, c1, c2)
+        }
+        ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => {
+            let range = comp.param("range_grid").unwrap_or(20.0).clamp(4.0, 60.0) as f32;
+            let active = state
+                .transient
+                .optical_field
+                .motion_detected
+                .get(&comp.id)
+                .copied()
+                .unwrap_or(false);
+            let c1 = if active {
+                Color::RGBA(251, 146, 60, 210)
+            } else {
+                Color::RGBA(245, 158, 11, 150)
+            };
+            let c2 = if active {
+                Color::RGBA(251, 146, 60, 75)
+            } else {
+                Color::RGBA(245, 158, 11, 48)
+            };
+            (55.0_f32, range, c1, c2)
+        }
+        ElectricalModelKind::Led(_) => {
+            let v = resolve_variant(comp.def_id, comp.variant_index, comp.size_scale);
+            let half_a = v.and_then(|s| s.viewing_angle_deg).unwrap_or(60.0) * 0.5;
+            let bright = state
+                .transient
+                .last_solution
+                .as_ref()
+                .and_then(|s| s.component_readings.get(&comp.id))
+                .map_or(0.0_f32, |r| r.led_brightness);
+            if bright <= 0.02 {
+                return Ok(());
+            }
+            let alpha_o = (80.0_f32 + bright * 110.0).clamp(80.0, 210.0) as u8;
+            let alpha_i = (30.0_f32 + bright * 50.0).clamp(30.0, 95.0) as u8;
+            (
+                half_a,
+                10.0,
+                Color::RGBA(250, 204, 21, alpha_o),
+                Color::RGBA(253, 224, 71, alpha_i),
+            )
+        }
+        _ => return Ok(()),
+    };
+
+    let (cx, cy) = component_world_center(comp, catalog);
+    let (fx, fy) = component_forward_dir(comp.def_id, comp.rotation);
+    let base_angle = fy.atan2(fx) as f32;
+    let half_rad = half_angle_deg.to_radians();
+    let (sx0, sy0_raw) = camera.world_to_screen(cx as f32, cy as f32, viewport);
+    let sy0 = sy0_raw - lift_px;
+
+    let steps = 12usize;
+    let mut arc_pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = base_angle - half_rad + t * (2.0 * half_rad);
+        let wx = cx as f32 + a.cos() * range_grid;
+        let wy = cy as f32 + a.sin() * range_grid;
+        let (px, py_raw) = camera.world_to_screen(wx, wy, viewport);
+        arc_pts.push(Point::new(px, py_raw - lift_px));
+    }
+
+    canvas.set_draw_color(col_ray);
+    for pt in &arc_pts {
+        canvas.draw_line(Point::new(sx0, sy0), *pt)?;
+    }
+    canvas.set_draw_color(col_outline);
+    if let (Some(&first), Some(&last)) = (arc_pts.first(), arc_pts.last()) {
+        canvas.draw_line(Point::new(sx0, sy0), first)?;
+        canvas.draw_line(Point::new(sx0, sy0), last)?;
+    }
+    for win in arc_pts.windows(2) {
+        canvas.draw_line(win[0], win[1])?;
+    }
+    Ok(())
 }

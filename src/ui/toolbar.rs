@@ -8,7 +8,7 @@ use crate::render::iso::IsoCamera;
 use crate::render::text_cache::{FontBank, FontRole, TextCache};
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::theme::{
-    self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, ACCENT_RED, BG_DROPDOWN,
+    self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, BG_DROPDOWN,
     BG_INPUT, BG_PANEL, BG_PANEL_HEADER, BG_SURFACE_HOVER, BORDER_STRONG, BORDER_SUBTLE,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -65,16 +65,7 @@ pub fn render_title_bar(
         Point::new(title_rect.x() + title_rect.width() as i32, bottom_y),
     )?;
 
-    // Draggable background zone for moving the borderless desktop window.
-    let win_btns_w = 132i32;
-    let drag_rect = Rect::new(
-        title_rect.x(),
-        title_rect.y(),
-        (title_rect.width() as i32 - win_btns_w).max(40) as u32,
-        title_rect.height(),
-    );
-    hit_map.push(drag_rect, WidgetId::TitleBarDrag, WidgetAction::StartWindowDrag);
-
+    // Integrated Menu Bar (native OS title bar handles window drag, resize, min, max, close).
     let mut x = title_rect.x() + 10;
     let y = title_rect.y() + 6;
 
@@ -146,7 +137,7 @@ pub fn render_title_bar(
     let (pw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 11, &proj_label)?;
     let badge_w = pw as i32 + 20;
     let badge_x = title_rect.x() + (title_rect.width() as i32 - badge_w) / 2;
-    if badge_x > x + 16 && badge_x + badge_w < title_rect.x() + title_rect.width() as i32 - win_btns_w - 10 {
+    if badge_x > x + 16 && badge_x + badge_w < title_rect.x() + title_rect.width() as i32 - 120 {
         let proj_rect = Rect::new(badge_x, title_rect.y() + 5, badge_w as u32, 22);
         theme::draw_panel_frame(canvas, proj_rect, BG_INPUT, BORDER_SUBTLE)?;
         text_cache.draw(
@@ -164,60 +155,6 @@ pub fn render_title_bar(
             proj_rect.y() + 4,
             frame,
         )?;
-    }
-
-    // Right-aligned window controls: Minimize, Maximize/Restore, Close
-    let ctrl_w = 40i32;
-    let right_edge = title_rect.x() + title_rect.width() as i32;
-    let btn_specs = [
-        (WidgetId::WinMin, WidgetAction::WindowMinimize, right_edge - ctrl_w * 3, 0u8),
-        (WidgetId::WinMax, WidgetAction::WindowMaximizeRestore, right_edge - ctrl_w * 2, 1u8),
-        (WidgetId::WinClose, WidgetAction::WindowClose, right_edge - ctrl_w, 2u8),
-    ];
-    for (id, action, bx, kind) in btn_specs {
-        let br = Rect::new(bx, title_rect.y(), ctrl_w as u32, (title_rect.height() - 1) as u32);
-        let hovered = state.hovered_widget == Some(id);
-        let active = state.active_widget == Some(id);
-        if kind == 2 && hovered {
-            theme::fill_rect_color(canvas, br, ACCENT_RED)?;
-        } else if active {
-            theme::fill_rect_color(canvas, br, crate::ui::theme::BG_SURFACE_ACTIVE)?;
-        } else if hovered {
-            theme::fill_rect_color(canvas, br, BG_SURFACE_HOVER)?;
-        }
-
-        let icon_col = if kind == 2 && hovered {
-            TEXT_PRIMARY
-        } else if hovered {
-            TEXT_PRIMARY
-        } else {
-            TEXT_SECONDARY
-        };
-        canvas.set_draw_color(icon_col);
-        let icx = br.x() + ctrl_w / 2;
-        let icy = br.y() + br.height() as i32 / 2;
-        match kind {
-            0 => {
-                // Minimize bar
-                canvas.draw_line(Point::new(icx - 5, icy + 3), Point::new(icx + 5, icy + 3))?;
-            }
-            1 => {
-                // Maximize / Restore square(s)
-                if state.window_maximized {
-                    canvas.draw_rect(Rect::new(icx - 5, icy - 3, 8, 8))?;
-                    canvas.draw_line(Point::new(icx - 2, icy - 5), Point::new(icx + 5, icy - 5))?;
-                    canvas.draw_line(Point::new(icx + 5, icy - 5), Point::new(icx + 5, icy + 2))?;
-                } else {
-                    canvas.draw_rect(Rect::new(icx - 5, icy - 5, 10, 10))?;
-                }
-            }
-            _ => {
-                // Close X
-                canvas.draw_line(Point::new(icx - 4, icy - 4), Point::new(icx + 4, icy + 4))?;
-                canvas.draw_line(Point::new(icx + 4, icy - 4), Point::new(icx - 4, icy + 4))?;
-            }
-        }
-        hit_map.push(br, id, action);
     }
 
     Ok(())

@@ -310,6 +310,48 @@ static FOUR_PIN_QUAD: [PinGeometry; 4] = [
     },
 ];
 
+static MOTION_OPTICAL_PINS: [PinGeometry; 3] = [
+    PinGeometry {
+        id: PIN_1,
+        name: "VCC",
+        local_pos: GridPos::new(0, 0),
+        exit_dir: CardinalDir::West,
+    },
+    PinGeometry {
+        id: PIN_2,
+        name: "GND",
+        local_pos: GridPos::new(0, 1),
+        exit_dir: CardinalDir::West,
+    },
+    PinGeometry {
+        id: PIN_3,
+        name: "OUT",
+        local_pos: GridPos::new(0, 2),
+        exit_dir: CardinalDir::West,
+    },
+];
+
+static MOTION_PIR_PINS: [PinGeometry; 3] = [
+    PinGeometry {
+        id: PIN_1,
+        name: "VCC",
+        local_pos: GridPos::new(0, 1),
+        exit_dir: CardinalDir::South,
+    },
+    PinGeometry {
+        id: PIN_2,
+        name: "OUT",
+        local_pos: GridPos::new(1, 1),
+        exit_dir: CardinalDir::South,
+    },
+    PinGeometry {
+        id: PIN_3,
+        name: "GND",
+        local_pos: GridPos::new(2, 1),
+        exit_dir: CardinalDir::South,
+    },
+];
+
 static FIVE_PIN_OPAMP: [PinGeometry; 5] = [
     PinGeometry {
         id: PIN_1,
@@ -766,6 +808,42 @@ static EPIN_555: [ElectricalPinSpec; 8] = [
     },
 ];
 
+static EPIN_MOTION_OPTICAL: [ElectricalPinSpec; 3] = [
+    ElectricalPinSpec {
+        pin_id: PIN_1,
+        role: "VCC (3.3-5V)",
+        domain: PinDomain::Power,
+    },
+    ElectricalPinSpec {
+        pin_id: PIN_2,
+        role: "GND (0V)",
+        domain: PinDomain::Ground,
+    },
+    ElectricalPinSpec {
+        pin_id: PIN_3,
+        role: "OUT (Digital Active High)",
+        domain: PinDomain::Digital(LogicFamily::Cmos5V),
+    },
+];
+
+static EPIN_MOTION_PIR: [ElectricalPinSpec; 3] = [
+    ElectricalPinSpec {
+        pin_id: PIN_1,
+        role: "VCC (4.5-20V)",
+        domain: PinDomain::Power,
+    },
+    ElectricalPinSpec {
+        pin_id: PIN_2,
+        role: "OUT (3.3V Trigger)",
+        domain: PinDomain::Digital(LogicFamily::Cmos3V3),
+    },
+    ElectricalPinSpec {
+        pin_id: PIN_3,
+        role: "GND (0V)",
+        domain: PinDomain::Ground,
+    },
+];
+
 static EPIN_DIP8_ANALOG: [ElectricalPinSpec; 8] = [
     ElectricalPinSpec {
         pin_id: PIN_1,
@@ -982,15 +1060,15 @@ static PARAMS_BENCH_PSU: [ParamSpec; 4] = [
         unit: ParamUnit::Volts,
         default_value: 5.0,
         min_value: 0.0,
-        max_value: 30.0,
+        max_value: 200.0,
     },
     ParamSpec {
         key: "i_limit",
         label: "Current Limit",
         unit: ParamUnit::Amps,
         default_value: 1.0,
-        min_value: 0.01,
-        max_value: 5.0,
+        min_value: 0.001,
+        max_value: 1000.0,
     },
     ParamSpec {
         key: "r_internal",
@@ -1258,7 +1336,7 @@ static PARAMS_LED_RED: [ParamSpec; 2] = [
         unit: ParamUnit::Amps,
         default_value: 0.02,
         min_value: 0.001,
-        max_value: 0.1,
+        max_value: 1.0,
     },
 ];
 
@@ -1277,7 +1355,7 @@ static PARAMS_LED_GREEN: [ParamSpec; 2] = [
         unit: ParamUnit::Amps,
         default_value: 0.02,
         min_value: 0.001,
-        max_value: 0.1,
+        max_value: 1.0,
     },
 ];
 
@@ -1296,7 +1374,7 @@ static PARAMS_LED_YELLOW: [ParamSpec; 2] = [
         unit: ParamUnit::Amps,
         default_value: 0.02,
         min_value: 0.001,
-        max_value: 0.1,
+        max_value: 1.0,
     },
 ];
 
@@ -1315,7 +1393,7 @@ static PARAMS_LED_BLUE: [ParamSpec; 2] = [
         unit: ParamUnit::Amps,
         default_value: 0.02,
         min_value: 0.001,
-        max_value: 0.1,
+        max_value: 1.0,
     },
 ];
 
@@ -1438,6 +1516,52 @@ static PARAMS_LDR: [ParamSpec; 1] = [ParamSpec {
     max_value: 100.0,
 }];
 
+static PARAMS_MOTION_OPTICAL: [ParamSpec; 2] = [
+    ParamSpec {
+        key: "range_grid",
+        label: "Detection Range (grid)",
+        unit: ParamUnit::Ratio,
+        default_value: 14.0,
+        min_value: 3.0,
+        max_value: 40.0,
+    },
+    ParamSpec {
+        key: "motion_test",
+        label: "Target Moving (Manual)",
+        unit: ParamUnit::Boolean,
+        default_value: 0.0,
+        min_value: 0.0,
+        max_value: 1.0,
+    },
+];
+
+static PARAMS_MOTION_PIR: [ParamSpec; 3] = [
+    ParamSpec {
+        key: "range_grid",
+        label: "Fresnel Range (grid)",
+        unit: ParamUnit::Ratio,
+        default_value: 20.0,
+        min_value: 4.0,
+        max_value: 60.0,
+    },
+    ParamSpec {
+        key: "hold_time",
+        label: "Hold Time (s)",
+        unit: ParamUnit::Ratio,
+        default_value: 1.5,
+        min_value: 0.1,
+        max_value: 30.0,
+    },
+    ParamSpec {
+        key: "warm_motion",
+        label: "Warm Body Motion (Test)",
+        unit: ParamUnit::Boolean,
+        default_value: 0.0,
+        min_value: 0.0,
+        max_value: 1.0,
+    },
+];
+
 static PARAMS_MOTOR: [ParamSpec; 3] = [
     ParamSpec {
         key: "r_armature",
@@ -1521,6 +1645,96 @@ static FAIL_NONE: &[&str] = &["No modeled electrical failure condition."];
 
 static BUILTIN_DEFS: &[ComponentDef] = &[
     ComponentDef {
+        id: "breadboard_170",
+        name: "170-Point Mini Breadboard",
+        short_code: "BB170",
+        category: ComponentCategory::Breadboards,
+        description: "Ultra-compact 17-column SYB-170 mini breadboard with center IC trench and no power rails.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(21, 16),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "SYB-170 Mini (170-Tie-Point)",
+            "Mechanical 0.1-inch Tie-Point Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_270",
+        name: "270-Point Compact Breadboard",
+        short_code: "BB270",
+        category: ComponentCategory::Breadboards,
+        description: "Compact 27-column solderless terminal strip breadboard without outer power buses.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(31, 16),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-270 Compact (270-Tie-Point)",
+            "Mechanical 0.1-inch Tie-Point Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_300",
+        name: "300-Point Single-Rail Breadboard",
+        short_code: "BB300",
+        category: ComponentCategory::Breadboards,
+        description: "25-column breadboard with center DIP channel and a single top +/- continuous power bus.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(34, 18),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-300 Single-Rail (300-Tie-Point)",
+            "Mechanical 0.1-inch Tie-Point Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
         id: "breadboard_400",
         name: "400-Point Breadboard",
         short_code: "BB400",
@@ -1551,6 +1765,96 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
         ),
     },
     ComponentDef {
+        id: "breadboard_500",
+        name: "500-Point Mid Breadboard",
+        short_code: "BB500",
+        category: ComponentCategory::Breadboards,
+        description: "42-column solderless breadboard paired with a continuous 40-hole top +/- power rail.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(52, 18),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "WBU-500 Mid (500-Tie-Point)",
+            "Mechanical 0.1-inch Tie-Point Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_630",
+        name: "630-Point Terminal Strip",
+        short_code: "BB630",
+        category: ComponentCategory::Breadboards,
+        description: "Full-length 63-column busless terminal strip for dense DIP IC and wire-wrap prototyping.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(67, 16),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "WBU-202 Terminal Strip (630-Tie-Point)",
+            "Mechanical 0.1-inch Tie-Point Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_700",
+        name: "700-Point Split-Rail Breadboard",
+        short_code: "BB700",
+        category: ComponentCategory::Breadboards,
+        description: "54-column breadboard with center DIP channel and 4 split 40-hole power buses.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(58, 20),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-700 Split-Rail (700-Tie-Point)",
+            "Mechanical 0.1-inch Split-Rail Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
         id: "breadboard_830",
         name: "830-Point Breadboard",
         short_code: "BB830",
@@ -1571,6 +1875,96 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
             "Generic Prototyping",
             "MB-102 Full (830-Tie-Point)",
             "Mechanical 0.1-inch Split-Rail Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_1660",
+        name: "1660-Point Twin Lab Breadboard",
+        short_code: "BB1660",
+        category: ComponentCategory::Breadboards,
+        description: "Dual-bank 1660-tie-point laboratory breadboard with two 63-col strips and four split buses.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(67, 39),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-204 / WBU-204 Twin Station (1660-Tie-Point)",
+            "Mechanical 0.1-inch Twin-Bank Split-Rail Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_2390",
+        name: "2390-Point Triple Lab Breadboard",
+        short_code: "BB2390",
+        category: ComponentCategory::Breadboards,
+        description: "Three-bank 2390-tie-point laboratory breadboard with 3 x 63-col banks and 5 split power buses.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(67, 55),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-206 / WBU-206 Triple Station (2390-Tie-Point)",
+            "Mechanical 0.1-inch Triple-Bank Split-Rail Geometry",
+            ModelFidelity::Ideal,
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
+            &TOL_EMPTY,
+            None,
+            ASSUMP_BREADBOARD,
+            LIMIT_BREADBOARD,
+            FAIL_NONE,
+        ),
+    },
+    ComponentDef {
+        id: "breadboard_3220",
+        name: "3220-Point Quad Master Breadboard",
+        short_code: "BB3220",
+        category: ComponentCategory::Breadboards,
+        description: "Quad-bank 3220-tie-point master prototyping board with 4 x 63-col banks and 7 split buses.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(67, 74),
+            body_height_px: 10,
+            pins: &ZERO_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::BreadboardPlaceholder,
+            pins: &EPIN_EMPTY,
+            params: &PARAMS_EMPTY,
+            max_power_watts: None,
+        },
+        datasheet: make_datasheet(
+            "Generic Prototyping",
+            "ZY-208 / WBU-208 Quad Master (3220-Tie-Point)",
+            "Mechanical 0.1-inch Quad-Bank Split-Rail Geometry",
             ModelFidelity::Ideal,
             ElectricalEnvelope { v_op_min: None, v_op_max: Some(30.0), v_abs_max: None, i_cont_max: Some(1.0), p_max_watts: None },
             &TOL_EMPTY,
@@ -2882,10 +3276,10 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
     },
     ComponentDef {
         id: "transformer",
-        name: "Step-Down Transformer",
+        name: "AC Transformer (Step-Down / Step-Up)",
         short_code: "XFM",
         category: ComponentCategory::AcTransformers,
-        description: "Magnetically coupled 4-terminal transformer with turns ratio Np:Ns.",
+        description: "Magnetically coupled 4-terminal iron-core transformer (turns ratio Np:Ns > 1 step-down, < 1 step-up).",
         footprint: PhysicalFootprint {
             size: GridSize::new(3, 3),
             body_height_px: 22,
@@ -2899,15 +3293,15 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
         },
         datasheet: make_datasheet(
             "Generic Magnetics",
-            "50/60Hz Step-Down Iron-Core Transformer (15VA Ref)",
-            "Idealized Coupled Winding Turns-Ratio Model",
+            "50/60Hz Coupled Iron-Core Transformer (Step-Down / Step-Up)",
+            "Backward-Euler Magnetizing Inductance L_m + Coupled Turns Model",
             ModelFidelity::BehavioralApproximation,
-            ElectricalEnvelope { v_op_min: None, v_op_max: Some(250.0), v_abs_max: Some(250.0), i_cont_max: Some(2.0), p_max_watts: Some(15.0) },
+            ElectricalEnvelope { v_op_min: None, v_op_max: Some(600.0), v_abs_max: Some(600.0), i_cont_max: Some(5.0), p_max_watts: Some(15.0) },
             &TOL_EMPTY,
             Some(ThermalRatings { t_ambient_min_c: -10.0, t_ambient_max_c: 85.0, t_junction_max_c: Some(115.0), r_theta_ja_c_per_w: Some(25.0), c_th_j_per_c: Some(8.0), t_derate_start_c: 40.0, tcr_ppm_per_c: None, vf_tempco_v_per_c: None, provenance: ThermalProvenance::GenericEstimated }),
-            &["Enforces ideal voltage/current reflection scaled by coupling factor, with 5 kOhm primary magnetizing shunt and 0.2 Ohm secondary series R."],
-            &["Does not block steady DC offset mathematically through Faraday flux collapse or model core B-H saturation."],
-            &["Secondary overload > 2.0 A, power > 15 W, or primary > 250 V fails open."],
+            &["Models primary winding resistance R_p, magnetizing inductance L_m via Backward Euler flux collapse (blocks steady DC), bidirectional Np:Ns step-down/step-up reflection, and secondary R_s."],
+            &["Does not model core B-H hysteresis saturation knees or high-frequency interwinding parasitic capacitance."],
+            &["Exceeding variant VA rating, winding current, or coil temperature >= 115 C damages windings."],
         ),
     },
     ComponentDef {
@@ -3085,9 +3479,69 @@ static BUILTIN_DEFS: &[ComponentDef] = &[
             ElectricalEnvelope { v_op_min: None, v_op_max: Some(100.0), v_abs_max: Some(150.0), i_cont_max: None, p_max_watts: Some(0.1) },
             &TOL_EMPTY,
             Some(ThermalRatings { t_ambient_min_c: -30.0, t_ambient_max_c: 70.0, t_junction_max_c: Some(75.0), r_theta_ja_c_per_w: Some(250.0), c_th_j_per_c: Some(0.03), t_derate_start_c: 25.0, tcr_ppm_per_c: None, vf_tempco_v_per_c: None, provenance: ThermalProvenance::GenericEstimated }),
-            &["Maps illumination (0-100%) to resistance between ~250 Ohm (bright) and ~200 kOhm (dark), with estimated lumped CdS cell heating."],
+            &["Maps illumination (0-100%, including live workspace LED optical irradiance) to resistance between ~250 Ohm (bright) and ~200 kOhm (dark), with estimated lumped CdS cell heating."],
             &["Does not simulate CdS rise/fall light-adaptation memory lag (~20-30 ms)."],
             &["Exceeding derated 0.1 W, T >= 75 C, or 100 V overheats photocell film."],
+        ),
+    },
+    ComponentDef {
+        id: "motion_optical",
+        name: "Optical IR Motion Sensor",
+        short_code: "OIM",
+        category: ComponentCategory::SensorsActuators,
+        description: "FC-51 / TCRT5000 reflective IR motion & proximity module detecting moving mechanical objects inside a narrow 40-deg beam.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(3, 3),
+            body_height_px: 12,
+            pins: &MOTION_OPTICAL_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion),
+            pins: &EPIN_MOTION_OPTICAL,
+            params: &PARAMS_MOTION_OPTICAL,
+            max_power_watts: Some(0.25),
+        },
+        datasheet: make_datasheet(
+            "Generic Optoelectronics (FC-51 / TCRT5000 Class)",
+            "FC-51 Reflective Infrared Motion & Proximity Sensor",
+            "VCC/GND Powered Narrow-Beam IR Motion Comparator",
+            ModelFidelity::BehavioralApproximation,
+            ElectricalEnvelope { v_op_min: Some(3.0), v_op_max: Some(5.5), v_abs_max: Some(7.0), i_cont_max: Some(0.05), p_max_watts: Some(0.25) },
+            &TOL_EMPTY,
+            Some(ThermalRatings { t_ambient_min_c: -20.0, t_ambient_max_c: 70.0, t_junction_max_c: Some(85.0), r_theta_ja_c_per_w: Some(180.0), c_th_j_per_c: None, t_derate_start_c: 25.0, tcr_ppm_per_c: None, vf_tempco_v_per_c: None, provenance: ThermalProvenance::GenericEstimated }),
+            &["Draws ~15 mA IR emitter bias from VCC-GND and drives OUT HIGH (~VCC) via 100 Ohm when a moving object (e.g. rotating DC motor) intersects its narrow 40-deg IR beam unobstructed."],
+            &["Models object motion via rotating motors or manual target trigger rather than arbitrary passive mesh velocity; insensitive to static thermal heat."],
+            &["Supply V_CC > 7 V or reverse polarity damages IR LED and LM393 comparator."],
+        ),
+    },
+    ComponentDef {
+        id: "motion_pir",
+        name: "PIR Thermal Motion Sensor",
+        short_code: "PIR",
+        category: ComponentCategory::SensorsActuators,
+        description: "HC-SR501 pyroelectric infrared sensor detecting moving warm/heated bodies across a wide 110-deg Fresnel zone.",
+        footprint: PhysicalFootprint {
+            size: GridSize::new(3, 2),
+            body_height_px: 20,
+            pins: &MOTION_PIR_PINS,
+        },
+        electrical: ElectricalSpec {
+            model: ElectricalModelKind::SensorActuator(TransducerKind::PirMotion),
+            pins: &EPIN_MOTION_PIR,
+            params: &PARAMS_MOTION_PIR,
+            max_power_watts: Some(0.25),
+        },
+        datasheet: make_datasheet(
+            "HC-SR501 / BISS0001 Class",
+            "HC-SR501 Pyroelectric Passive Infrared Motion Module",
+            "Wide-Lobe Differential Thermal IR Sensor + Hold Timer",
+            ModelFidelity::BehavioralApproximation,
+            ElectricalEnvelope { v_op_min: Some(4.5), v_op_max: Some(20.0), v_abs_max: Some(22.0), i_cont_max: Some(0.05), p_max_watts: Some(0.25) },
+            &TOL_EMPTY,
+            Some(ThermalRatings { t_ambient_min_c: -15.0, t_ambient_max_c: 70.0, t_junction_max_c: Some(85.0), r_theta_ja_c_per_w: Some(160.0), c_th_j_per_c: None, t_derate_start_c: 25.0, tcr_ppm_per_c: None, vf_tempco_v_per_c: None, provenance: ThermalProvenance::GenericEstimated }),
+            &["Draws ~65 uA quiescent current across 4.5-20V VCC and drives OUT to regulated 3.3V (through 1 kOhm series limit) for hold_time seconds when warm-body thermal IR changes inside its 110-deg Fresnel cone."],
+            &["Requires >= +5 C thermal contrast above ambient plus thermal delta or warm rotating body; ignores cold room-temperature objects."],
+            &["Supply V_CC > 22 V or reverse polarity damages the onboard 3.3V LDO and BISS0001 IC."],
         ),
     },
     ComponentDef {
@@ -3220,13 +3674,13 @@ pub static BENCH_POWER_SUPPLY_DEF: ComponentDef = ComponentDef {
     },
     datasheet: make_datasheet(
         "PixelCircuit Lab Instrument",
-        "Integrated CC/CV Bench Supply (0-30V / 5A)",
+        "Integrated CC/CV Bench Supply (0-200V / 0.001-1000A)",
         "Built-in Constant-Voltage / Constant-Current Model",
         ModelFidelity::BehavioralApproximation,
-        ElectricalEnvelope { v_op_min: Some(0.0), v_op_max: Some(30.0), v_abs_max: Some(30.0), i_cont_max: Some(5.0), p_max_watts: Some(150.0) },
+        ElectricalEnvelope { v_op_min: Some(0.0), v_op_max: Some(200.0), v_abs_max: Some(200.0), i_cont_max: Some(1000.0), p_max_watts: Some(200_000.0) },
         &TOL_EMPTY,
         None,
-        &["Provides floating DC rail anchored at (-) when no explicit GND part is placed; enforces CC foldback above i_limit."],
+        &["Provides floating DC rail anchored at (-) when no explicit GND part is placed; enforces CC foldback above i_limit across 0-200V / 0.001-1000A."],
         &["No switch-on soft-start ramp, output capacitance surge, or thermal chassis shutdown."],
         &["Output overload above configured i_limit enters protective CC foldback (excessive fault triggers stress warning)."],
     ),

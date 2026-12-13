@@ -1,5 +1,6 @@
 pub mod bench_psu_dock;
 pub mod bottom_panel;
+pub mod controls;
 pub mod explanation_window;
 pub mod hit_map;
 pub mod inspector_panel;

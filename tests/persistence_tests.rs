@@ -240,3 +240,23 @@ fn rejects_unsupported_versions_invalid_headers_and_malformed_coords() {
     assert!(deserialize_topology(legacy_bad_origin, &catalog).is_err());
 }
 
+#[test]
+fn breadboard_expansion_persistence_roundtrip() {
+    let catalog = ComponentCatalog::new();
+    let mut topo = TopologyStore::new();
+    for (idx, kind) in BreadboardKind::ALL.into_iter().enumerate() {
+        topo.add_breadboard(
+            kind,
+            GridPos::new(idx as i32 * 80, 0),
+            Rotation::ALL[idx % 4],
+        );
+    }
+
+    let json = serialize_topology(&topo);
+    let restored = deserialize_topology(&json, &catalog).expect("roundtrip all 11 breadboards");
+    assert_eq!(restored.breadboards().len(), BreadboardKind::ALL.len());
+    for (idx, kind) in BreadboardKind::ALL.into_iter().enumerate() {
+        assert_eq!(restored.breadboards()[idx].kind, kind);
+    }
+}
+

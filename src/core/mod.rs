@@ -8,3 +8,4 @@ pub mod geometry;
 pub mod netlist;
 pub mod persistence;
 pub mod topology;
+pub mod variants;

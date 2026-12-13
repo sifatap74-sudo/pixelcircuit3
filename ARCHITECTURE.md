@@ -45,25 +45,27 @@
 ├── assets/fonts/               # Embedded/runtime TTF fonts for SDL2_ttf
 ├── src/
 │   ├── lib.rs                  # Library crate root: `pub mod core; pub mod sim;`
-│   ├── main.rs                 # Binary entry point (~3,249 lines): SDL2 window, event loop, hit dispatch, sim step
+│   ├── main.rs                 # Binary entry point (~3,751 lines): SDL2 window, event loop, hit dispatch, live controls, sim step
 │   ├── core/                   # Headless circuit domain model & netlist compiler
 │   │   ├── mod.rs
 │   │   ├── coord.rs            # GridPos, Rotation (0/90/180/270 deg)
 │   │   ├── geometry.rs         # PinId, PhysicalFootprint, world pin coordinates & component hitboxes
 │   │   ├── datasheet.rs        # Part specs, tolerances, thermal ratings, REF_REGULATORS / REF_MCUS / REF_CAPACITORS
-│   │   ├── electrical.rs       # Categories, PinDomain, ParamUnit, engineering formatting/parsing, SimSupportLevel
-│   │   ├── catalog.rs          # 46 BUILTIN_DEFS + BENCH_POWER_SUPPLY_DEF (47 total catalog defs)
-│   │   ├── breadboard.rs       # 400-pt & 830-pt tie-point strips, trench isolation, continuous/split power rails
-│   │   ├── topology.rs         # TopologyStore, components, wires, junctions, auto lead-in-hole snapping, mcu_programs
+│   │   ├── electrical.rs       # Categories (incl. `AcTransformers`), PinDomain, ParamUnit, engineering formatting/parsing, SimSupportLevel
+│   │   ├── variants.rs         # Manufacturer-accurate component variants (resistors, LEDs, caps, diodes, inductors, BJTs, MOSFETs, transformers, sensors, motors)
+│   │   ├── catalog.rs          # 56 BUILTIN_DEFS + BENCH_POWER_SUPPLY_DEF (57 total catalog defs)
+│   │   ├── breadboard.rs       # 11 breadboard geometries (170 to 3220 tie-points) with trench isolation and continuous/split rails
+│   │   ├── topology.rs         # TopologyStore, components, variants (`variant_idx`), wires, junctions, auto hole snapping, mcu_programs
 │   │   ├── netlist.rs          # Union-Find connectivity, CircuitIsland detection, auto GND datum, diagnostics
 │   │   ├── persistence.rs      # Versioned JSON `.pxc` project save/load (hand-written parser/serializer, v1)
 │   │   └── explanations.rs     # Plain-language circuit diagnosis & component explanation generator
-│   ├── sim/                    # Headless electrical, thermal & AVR simulation engine
+│   ├── sim/                    # Headless electrical, optical, thermal & AVR simulation engine
 │   │   ├── mod.rs
 │   │   ├── linear.rs           # Dense Gaussian elimination with partial pivoting (`A*x = z`), SimError
 │   │   ├── workspace.rs        # Reusable `SolverWorkspace` matrix/vector buffers
-│   │   ├── dc.rs               # Nonlinear MNA + Newton-Raphson (`pnjlim`), CV/CC bench PSU, regulators, Uno power tree, Ω-meter
-│   │   ├── transient.rs        # Backward Euler C/L companions, coupled thermal RC ODE, burnout damage, Uno co-sim stepping
+│   │   ├── optics.rs           # 2D ray-occluded illuminance field coupling energized LEDs to `Photoresistor` / `OpticalMotion` sensors
+│   │   ├── dc.rs               # Nonlinear MNA + Newton-Raphson (`pnjlim`), CV/CC bench PSU, regulators, coupled `Transformer`, sensors, Uno power tree, Ω-meter
+│   │   ├── transient.rs        # Backward Euler C/L companions, transformer magnetizing state, coupled thermal RC ODE, burnout damage, Uno co-sim stepping
 │   │   ├── probes.rs           # Oscilloscope ring buffer & AC RMS window (`ProbeTelemetry`)
 │   │   ├── mcu_toolchain.rs    # Probes `arduino-cli` / `avr-gcc` and compiles `.ino`/`.cpp` -> ELF/HEX `FirmwareImage`
 │   │   └── avr/                # Real ATmega328P AVR emulator & Arduino Uno R3 runtime
@@ -74,29 +76,30 @@
 │   │       └── examples.rs     # 4 built-in Uno sketches + preassembled ATmega328P binaries
 │   ├── app/                    # Desktop application state & editing commands
 │   │   ├── mod.rs
-│   │   ├── state.rs            # `AppState`, `ToolMode`, `BottomTab`, `FloatingMultimeterState`, `WidgetId`
+│   │   ├── state.rs            # `AppState`, `ToolMode`, `BottomTab`, `FloatingMultimeterState`, `OverlapSelectionMenu`, `ValueSliderDragState`, `WidgetId`
 │   │   ├── commands.rs         # Undo/Redo (`CommandHistory`) & clipboard (`Selectable`)
 │   │   └── sketch_editor.rs    # Multi-line Uno sketch editor buffer, selection, cursor, undo/redo, clipboard ops
 │   ├── render/                 # Isometric SDL2 hardware rendering
 │   │   ├── mod.rs
 │   │   ├── iso.rs              # `IsoCamera` world<->screen projection, zoom & pan
-│   │   ├── sprites.rs          # Procedural cached hardware sprite renderer (resistor color bands, Uno R3, LEDs, switches, etc.)
+│   │   ├── sprites.rs          # Procedural 3D-shaded hardware sprite renderer (cylinders, domes, toroids, rotating potentiometer shaft, package-accurate variants)
 │   │   ├── text_cache.rs       # `FontBank` & glyph/texture cache over `sdl2::ttf`
-│   │   └── workspace_view.rs   # Breadboard, component, wire, terminal, LED glow, motor rotation, thermal overlay, probe drawing
+│   │   └── workspace_view.rs   # Breadboard, component, wire, terminal priority hover & tooltips, LED glow, motor rotation, thermal overlay, probe drawing
 │   └── ui/                     # Native desktop panels & floating windows
 │       ├── mod.rs
 │       ├── theme.rs            # Colors & layout constants (`TITLE_BAR_HEIGHT`, `TOOLBAR_HEIGHT`, etc.)
 │       ├── layout.rs           # `WorkspaceLayout` dockable/resizable split-pane bounds
 │       ├── hit_map.rs          # Immediate-mode `HitMap` & `WidgetAction` dispatch table
+│       ├── controls.rs         # Interactive continuous parameter sliders & mapping helpers
 │       ├── toolbar.rs          # Custom borderless title bar, dropdown menus (`File`/`Edit`/`View`/`Simulation`), toolbar
-│       ├── library_panel.rs    # Searchable collapsible component catalog + placement scale controls
-│       ├── inspector_panel.rs  # Parameter editor (engineering units), Pinout tab, Datasheet & thermal diagnostics
+│       ├── library_panel.rs    # Searchable collapsible component catalog + scrollable thumb & variant selector
+│       ├── inspector_panel.rs  # Variant switcher, live value sliders & engineering-unit editor, Pinout tab, Datasheet & thermal diagnostics
 │       ├── bottom_panel.rs     # `Measurements`, `Oscilloscope`, `Arduino / MCU` (multi-line editor + serial), `Console`
 │       ├── bench_psu_dock.rs   # Built-in Lab Bench Power Supply CV/CC controls
-│       ├── multimeter_window.rs# Draggable floating DMM (`V DC`, `V AC`, `A`, `Ohm`) with Red/Black probe placement
+│       ├── multimeter_window.rs# Draggable floating DMM (`V DC`, `V AC`, `A`, `Ohm`) with Red/Black probe placement & overrange/auto-unit formatting
 │       ├── explanation_window.rs# Plain-language "Explain This Circuit" modal
 │       └── status_bar.rs       # Bottom status strip (FPS/zoom/sim status/mouse coordinates/hints)
-└── tests/                      # 17 headless integration test suites (81 integration tests + 4 main unit tests = 85 total)
+└── tests/                      # 19 headless integration test suites (89 integration tests + 6 main unit tests = 95 total)
 ```
 
 ---
@@ -120,6 +123,9 @@
 - **Linear & Switching Regulators**:
   - `VoltageRegulator` (`reg_7805`, `reg_lm317`, `reg_ams1117_33`): models dropout headroom, quiescent/adjust pin current, foldback/current limit, thermal shutdown with hysteresis, and output-capacitor ESR stability region (`RegulatorTelemetry`).
   - `SwitchingRegulator` (`reg_lm2596_adj`): detects external buck stage topology (`L_ind`, freewheeling diode, `C_out`, feedback divider resistors) and solves an **averaged CCM/DCM behavioral buck model** (`150 kHz`, switch saturation, current limit, thermal shutdown, efficiency, and estimated $\Delta V_{pp}$ ripple).
+- **Coupled Galvanic-Isolated Transformers & Optics/Motion Sensors**:
+  - `Transformer` (`src/sim/dc.rs`, `src/sim/transient.rs`): supports step-down, 1:1 isolation, and step-up turns ratios (`Np:Ns`), primary magnetizing inductance `L_m` + core saturation/DC collapse (`I_m` state in `TransientEngine`), per-side winding resistance, and `VA` apparent-power thermal/overload rating.
+  - **Optical Field & Sensor Models (`src/sim/optics.rs`)**: computes 2D ray-occluded illuminance (lux) from energized LEDs (`cd` intensity + viewing beam angle + inverse-square attenuation) onto `Photoresistor` (`ldr_sensor`, log-lux gamma resistance response) and `OpticalMotion` (`motion_optical`, FC-51 reflective IR sensor vs `motion_pir`, HC-SR501 passive IR pyroelectric sensor with distinct warm-up/power/trigger physics).
 - **Equivalent Resistance Mode (`measure_equivalent_resistance`)**: Power-off ohmmeter measurement used by the floating Multimeter in `Ohm` mode.
 
 ### Step 3: Transient, Thermal & AVR Co-Simulation (`src/sim/transient.rs`, `src/sim/avr/`)
@@ -142,13 +148,13 @@ Each `TransientEngine::step(netlist, topology, dt_sec)` advances in time:
 
 ## 5. Catalog Fidelity & Support Matrix
 
-Verified across `src/core/electrical.rs` (`SimSupportLevel`) and `src/core/catalog.rs` (46 `BUILTIN_DEFS` + `BENCH_POWER_SUPPLY_DEF` = 47 parts):
+Verified across `src/core/electrical.rs` (`SimSupportLevel`) and `src/core/catalog.rs` (56 `BUILTIN_DEFS` + `BENCH_POWER_SUPPLY_DEF` = 57 parts):
 
 | `SimSupportLevel` | `ModelFidelity` Tiers Used | Catalog Parts |
 |---|---|---|
-| **Full** (`Supported (Validated)`) | `DatasheetBacked`, `BehavioralApproximation`, `Ideal` | `ground`, `battery_9v`, `dc_source`, `bench_power_supply`, `usb_5v_source`, `ac_source` (0 V DC / simplified note), `reg_7805`, `reg_lm317`, `reg_ams1117_33`, `resistor`, `potentiometer`, `diode`, `diode_schottky`, `zener_diode`, `led_red`/`green`/`yellow`/`blue`, `bjt_npn`, `bjt_pnp`, `mosfet_n`, `spst_switch`, `spdt_switch`, `pushbutton`, `dip_switch_4`, `voltmeter`, `ammeter`, `multimeter`, `oscilloscope_probe`, `arduino_uno_r3` |
-| **Simplified** (`Simplified Model`) | `DatasheetBacked`, `BehavioralApproximation` | `capacitor`, `cap_electrolytic`, `cap_elec_low_esr`, `inductor`, `reg_lm2596_adj` (averaged CCM/DCM buck), `transformer`, `opamp`, `ic_555`, `gate_nand`, `gate_and`, `gate_not`, `ldr_sensor`, `dc_motor` |
-| **Unsupported** (`Preview Only`) | `Ideal`, `PreviewOnly` | `breadboard_400`, `breadboard_830`, `mcu_8pin` (footprint/pinout only; not electrically stamped) |
+| **Full** (`Supported (Validated)`) | `DatasheetBacked`, `BehavioralApproximation`, `Ideal` | `ground`, `battery_9v`, `dc_source`, `bench_power_supply`, `usb_5v_source`, `ac_source`, `reg_7805`, `reg_lm317`, `reg_ams1117_33`, `resistor`, `potentiometer`, `diode`, `diode_schottky`, `zener_diode`, `led_red`/`green`/`yellow`/`blue`, `bjt_npn`, `bjt_pnp`, `mosfet_n`, `spst_switch`, `spdt_switch`, `pushbutton`, `dip_switch_4`, `voltmeter`, `ammeter`, `multimeter`, `oscilloscope_probe`, `arduino_uno_r3` |
+| **Simplified** (`Simplified Model`) | `DatasheetBacked`, `BehavioralApproximation` | `capacitor`, `cap_electrolytic`, `cap_elec_low_esr`, `inductor`, `reg_lm2596_adj` (averaged CCM/DCM buck), `transformer`, `opamp`, `ic_555`, `gate_nand`, `gate_and`, `gate_not`, `ldr_sensor`, `motion_optical`, `motion_pir`, `dc_motor` |
+| **Unsupported** (`Preview Only`) | `Ideal`, `PreviewOnly` | 11 breadboard geometries (`breadboard_170`..`breadboard_3220`), `mcu_8pin` (footprint/pinout only; not electrically stamped) |
 
 ---
 

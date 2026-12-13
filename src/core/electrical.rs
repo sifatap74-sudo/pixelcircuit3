@@ -302,6 +302,8 @@ pub enum GateKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransducerKind {
     Photoresistor,
+    OpticalMotion,
+    PirMotion,
     Thermistor,
     ServoActuator,
 }
@@ -404,7 +406,11 @@ impl ElectricalModelKind {
             | Self::SwitchingRegulator(_)
             | Self::OpAmp
             | Self::DigitalGate(_)
-            | Self::SensorActuator(TransducerKind::Photoresistor)
+            | Self::SensorActuator(
+                TransducerKind::Photoresistor
+                | TransducerKind::OpticalMotion
+                | TransducerKind::PirMotion,
+            )
             | Self::DcMotor
             | Self::Timer555 => SimSupportLevel::Simplified,
 
@@ -511,6 +517,43 @@ pub fn clamp_size_scale(model: ElectricalModelKind, pin_count: usize, scale: f32
 
 fn find_param(params: &[(&str, f64)], key: &str) -> Option<f64> {
     params.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+}
+
+pub fn component_ratings_for_variant(
+    model: ElectricalModelKind,
+    def_id: &str,
+    variant_index: Option<usize>,
+    size_scale: f32,
+    params: &[(&str, f64)],
+    def_max_power: Option<f64>,
+) -> Option<ComponentRatings> {
+    let mut ratings = component_ratings(model, params, def_max_power)?;
+    if let Some(v) = crate::core::variants::resolve_variant(def_id, variant_index, size_scale) {
+        if let Some(p) = v.max_power_watts {
+            // If parameterized resistor power_rating overrides variant, honor the higher/explicit param
+            if !matches!(model, ElectricalModelKind::Resistor) {
+                ratings.max_power_watts = Some(p);
+            }
+        }
+        if let Some(va) = v.va_rating {
+            ratings.max_power_watts = Some(va);
+        }
+        if let Some(v_max) = v.max_voltage {
+            // Capacitive ratings honor explicit v_rating parameter, others follow variant
+            if !matches!(model, ElectricalModelKind::Capacitor { .. }) {
+                ratings.max_voltage = Some(v_max);
+            }
+        }
+        if let Some(i_max) = v.max_current {
+            if matches!(model, ElectricalModelKind::Led(_)) {
+                let i_nom = find_param(params, "i_nom").unwrap_or(v.led_i_nom.unwrap_or(0.02));
+                ratings.max_current = Some((i_nom * 1.5).max(i_max));
+            } else {
+                ratings.max_current = Some(i_max);
+            }
+        }
+    }
+    Some(ratings)
 }
 
 pub fn component_ratings(
@@ -745,6 +788,22 @@ pub fn component_ratings(
             max_power_watts: Some(def_max_power.unwrap_or(0.1)),
             allow_reverse_polarity: true,
         }),
+        ElectricalModelKind::SensorActuator(TransducerKind::OpticalMotion) => {
+            Some(ComponentRatings {
+                primary_metric: StressMetric::Voltage,
+                max_voltage: Some(7.0),
+                max_current: Some(0.05),
+                max_power_watts: Some(0.25),
+                allow_reverse_polarity: false,
+            })
+        }
+        ElectricalModelKind::SensorActuator(TransducerKind::PirMotion) => Some(ComponentRatings {
+            primary_metric: StressMetric::Voltage,
+            max_voltage: Some(22.0),
+            max_current: Some(0.05),
+            max_power_watts: Some(0.25),
+            allow_reverse_polarity: false,
+        }),
     }
 }
 
@@ -812,6 +871,47 @@ pub fn compute_component_stress(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn compute_component_stress_thermal_for_variant(
+    model: ElectricalModelKind,
+    def_id: &str,
+    variant_index: Option<usize>,
+    size_scale: f32,
+    params: &[(&str, f64)],
+    def_max_power: Option<f64>,
+    voltage_drop: f64,
+    current_amps: f64,
+    power_watts: f64,
+    damage: f64,
+    damaged: bool,
+    temp_c: f64,
+    ambient_temp_c: f64,
+    thermal: Option<&ThermalRatings>,
+) -> Option<ComponentStress> {
+    let ratings = component_ratings_for_variant(
+        model,
+        def_id,
+        variant_index,
+        size_scale,
+        params,
+        def_max_power,
+    )?;
+    compute_component_stress_with_ratings(
+        model,
+        ratings,
+        params,
+        def_max_power,
+        voltage_drop,
+        current_amps,
+        power_watts,
+        damage,
+        damaged,
+        temp_c,
+        ambient_temp_c,
+        thermal,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compute_component_stress_thermal(
     model: ElectricalModelKind,
     params: &[(&str, f64)],
@@ -825,7 +925,38 @@ pub fn compute_component_stress_thermal(
     ambient_temp_c: f64,
     thermal: Option<&ThermalRatings>,
 ) -> Option<ComponentStress> {
-    let mut ratings = component_ratings(model, params, def_max_power)?;
+    let ratings = component_ratings(model, params, def_max_power)?;
+    compute_component_stress_with_ratings(
+        model,
+        ratings,
+        params,
+        def_max_power,
+        voltage_drop,
+        current_amps,
+        power_watts,
+        damage,
+        damaged,
+        temp_c,
+        ambient_temp_c,
+        thermal,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_component_stress_with_ratings(
+    model: ElectricalModelKind,
+    mut ratings: ComponentRatings,
+    params: &[(&str, f64)],
+    def_max_power: Option<f64>,
+    voltage_drop: f64,
+    current_amps: f64,
+    power_watts: f64,
+    damage: f64,
+    damaged: bool,
+    temp_c: f64,
+    ambient_temp_c: f64,
+    thermal: Option<&ThermalRatings>,
+) -> Option<ComponentStress> {
     if !voltage_drop.is_finite() || !current_amps.is_finite() || !power_watts.is_finite() {
         return None;
     }

@@ -5,11 +5,18 @@ use sdl2::render::WindowCanvas;
 
 use crate::app::state::{AppState, WidgetId};
 use crate::render::text_cache::{FontBank, FontRole, TextCache};
+use crate::ui::controls::{
+    render_horizontal_slider, value_to_slider_frac, SliderScale, ValueSliderTarget,
+};
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::theme::{
     self, ACCENT_AMBER, ACCENT_CYAN, ACCENT_GREEN, BG_INPUT, BG_PANEL, BG_PANEL_HEADER,
     BORDER_STRONG, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+
+pub const PSU_MAX_VOLTS: f64 = 200.0;
+pub const PSU_MIN_AMPS: f64 = 0.001;
+pub const PSU_MAX_AMPS: f64 = 1000.0;
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_bench_psu_dock(
@@ -28,8 +35,8 @@ pub fn render_bench_psu_dock(
         return Ok(());
     };
 
-    let dock_w = 258u32;
-    let dock_h = 92u32;
+    let dock_w = 278u32;
+    let dock_h = 128u32;
     let dock = Rect::new(
         viewport.x() + viewport.width() as i32 - dock_w as i32 - 12,
         viewport.y() + 10,
@@ -38,8 +45,11 @@ pub fn render_bench_psu_dock(
     );
 
     let enabled = psu.param("enabled").unwrap_or(1.0) >= 0.5;
-    let v_set = psu.param("voltage").unwrap_or(5.0);
-    let i_lim = psu.param("i_limit").unwrap_or(1.0);
+    let v_set = psu.param("voltage").unwrap_or(5.0).clamp(0.0, PSU_MAX_VOLTS);
+    let i_lim = psu
+        .param("i_limit")
+        .unwrap_or(1.0)
+        .clamp(PSU_MIN_AMPS, PSU_MAX_AMPS);
     let reading = state
         .transient
         .last_solution
@@ -57,6 +67,7 @@ pub fn render_bench_psu_dock(
     } else {
         0.0
     };
+    let p_out = (v_out * i_out).max(0.0);
 
     let border_col = if !enabled {
         BORDER_SUBTLE
@@ -100,7 +111,7 @@ pub fn render_bench_psu_dock(
     } else {
         ("CV", ACCENT_GREEN)
     };
-    let badge_r = Rect::new(hdr.x() + 80, hdr.y() + 4, 58, 16);
+    let badge_r = Rect::new(hdr.x() + 78, hdr.y() + 4, 58, 16);
     theme::draw_panel_frame(canvas, badge_r, BG_INPUT, mode_col)?;
     let (mw, _) = text_cache.measure(fonts, FontRole::MonoBold, 9, mode_lbl)?;
     text_cache.draw(
@@ -112,6 +123,23 @@ pub fn render_bench_psu_dock(
         mode_lbl,
         badge_r.x() + (58 - mw as i32) / 2,
         badge_r.y() + 3,
+        frame,
+    )?;
+
+    let p_str = format_engineering(p_out, ParamUnit::Watts);
+    text_cache.draw(
+        canvas,
+        fonts,
+        FontRole::MonoRegular,
+        10,
+        if enabled && p_out > 0.01 {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        },
+        &p_str,
+        hdr.x() + 142,
+        hdr.y() + 6,
         frame,
     )?;
 
@@ -137,8 +165,10 @@ pub fn render_bench_psu_dock(
     )?;
     hit_map.push(pwr_btn, pwr_id, WidgetAction::ToggleBenchPsuPower);
 
-    // Row 1: Voltage readout + V-/V+
-    let row1_y = dock.y() + 31;
+    let rx = dock.x() + dock_w as i32 - 8;
+
+    // Voltage label + [-] [+] buttons + linear slider (0..200 V)
+    let row1_y = dock.y() + 30;
     let v_str = format!(
         "V: {} (set {})",
         format_engineering(v_out, ParamUnit::Volts),
@@ -152,20 +182,18 @@ pub fn render_bench_psu_dock(
         if enabled { ACCENT_CYAN } else { TEXT_MUTED },
         &v_str,
         dock.x() + 9,
-        row1_y + 3,
+        row1_y + 2,
         frame,
     )?;
-
-    let rx = dock.x() + dock_w as i32 - 8;
     for (rect, id, lbl, act) in [
         (
-            Rect::new(rx - 44, row1_y, 20, 20),
+            Rect::new(rx - 44, row1_y, 20, 18),
             WidgetId::PsuVoltMinus,
             "-",
             WidgetAction::StepBenchPsuVoltage(-1),
         ),
         (
-            Rect::new(rx - 20, row1_y, 20, 20),
+            Rect::new(rx - 20, row1_y, 20, 18),
             WidgetId::PsuVoltPlus,
             "+",
             WidgetAction::StepBenchPsuVoltage(1),
@@ -186,14 +214,29 @@ pub fn render_bench_psu_dock(
             TEXT_PRIMARY,
             lbl,
             rect.x() + 6,
-            rect.y() + 3,
+            rect.y() + 2,
             frame,
         )?;
         hit_map.push(rect, id, act);
     }
 
-    // Row 2: Current readout + I-/I+
-    let row2_y = dock.y() + 58;
+    let v_slider_rect = Rect::new(dock.x() + 10, row1_y + 21, dock_w - 20, 14);
+    let v_frac = value_to_slider_frac(v_set, 0.0, PSU_MAX_VOLTS, SliderScale::Linear);
+    render_horizontal_slider(
+        canvas,
+        v_slider_rect,
+        v_frac,
+        state.hovered_widget == Some(WidgetId::PsuVoltSlider),
+        state.dragging_value_slider
+            .as_ref()
+            .is_some_and(|s| s.target == ValueSliderTarget::PsuVoltage),
+        WidgetId::PsuVoltSlider,
+        WidgetAction::StartValueSliderDrag(ValueSliderTarget::PsuVoltage),
+        hit_map,
+    )?;
+
+    // Current limit label + [-] [+] buttons + logarithmic slider (0.001..1000 A)
+    let row2_y = dock.y() + 74;
     let i_str = format!(
         "I: {} (lim {})",
         format_engineering(i_out, ParamUnit::Amps),
@@ -213,19 +256,19 @@ pub fn render_bench_psu_dock(
         },
         &i_str,
         dock.x() + 9,
-        row2_y + 3,
+        row2_y + 2,
         frame,
     )?;
 
     for (rect, id, lbl, act) in [
         (
-            Rect::new(rx - 44, row2_y, 20, 20),
+            Rect::new(rx - 44, row2_y, 20, 18),
             WidgetId::PsuCurrMinus,
             "-",
             WidgetAction::StepBenchPsuCurrent(-1),
         ),
         (
-            Rect::new(rx - 20, row2_y, 20, 20),
+            Rect::new(rx - 20, row2_y, 20, 18),
             WidgetId::PsuCurrPlus,
             "+",
             WidgetAction::StepBenchPsuCurrent(1),
@@ -246,11 +289,26 @@ pub fn render_bench_psu_dock(
             TEXT_PRIMARY,
             lbl,
             rect.x() + 6,
-            rect.y() + 3,
+            rect.y() + 2,
             frame,
         )?;
         hit_map.push(rect, id, act);
     }
+
+    let i_slider_rect = Rect::new(dock.x() + 10, row2_y + 21, dock_w - 20, 14);
+    let i_frac = value_to_slider_frac(i_lim, PSU_MIN_AMPS, PSU_MAX_AMPS, SliderScale::Logarithmic);
+    render_horizontal_slider(
+        canvas,
+        i_slider_rect,
+        i_frac,
+        state.hovered_widget == Some(WidgetId::PsuCurrSlider),
+        state.dragging_value_slider
+            .as_ref()
+            .is_some_and(|s| s.target == ValueSliderTarget::PsuCurrent),
+        WidgetId::PsuCurrSlider,
+        WidgetAction::StartValueSliderDrag(ValueSliderTarget::PsuCurrent),
+        hit_map,
+    )?;
 
     Ok(())
 }

@@ -3,11 +3,12 @@ use pixelcircuit::core::datasheet::{
     derated_max_power_watts, McuGpioDriver, ThermalProvenance, ThermalRatings,
 };
 use pixelcircuit::core::electrical::{
-    clamp_size_scale, compute_component_stress_thermal, effective_thermal_ratings,
+    clamp_size_scale, compute_component_stress_thermal_for_variant, effective_thermal_ratings,
     format_engineering, size_scale_bounds, ElectricalModelKind, ParamUnit, SimSupportLevel,
-    StressLevel,
+    StressLevel, TransducerKind,
 };
 use pixelcircuit::core::topology::{TerminalRef, WireColor};
+use pixelcircuit::core::variants::{resolve_variant, resolve_variant_index, variants_for_def};
 use pixelcircuit::sim::avr::{UnoPowerSource, UnoR3Runtime, UnoRunMode, UNO_BOD_VOLTS};
 use sdl2::pixels::Color;
 use sdl2::rect::{Point, Rect};
@@ -16,6 +17,10 @@ use sdl2::render::WindowCanvas;
 use crate::app::commands::Selectable;
 use crate::app::state::{AppState, BottomTab, InspectorTab, WidgetId};
 use crate::render::text_cache::{FontBank, FontRole, TextCache};
+use crate::ui::controls::{
+    param_slider_scale, render_horizontal_slider, value_to_slider_frac, SliderScale,
+    ValueSliderTarget,
+};
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::theme::{
     self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, ACCENT_RED, BG_INPUT, BG_PANEL,
@@ -851,9 +856,134 @@ fn render_component_inspector(
     hit_map.push(exp_r, exp_id, WidgetAction::OpenComponentExplanation);
     y += 32;
 
-    // Component scale slider (when size scaling is supported for this part)
-    if let Some((min_s, max_s)) = size_scale_bounds(def.electrical.model, def.footprint.pins.len())
-    {
+    // Component package / variant selector (datasheet-backed ratings + physical package footprint)
+    let variants = variants_for_def(comp.def_id);
+    if let Some(variant) = resolve_variant(comp.def_id, comp.variant_index, comp.size_scale) {
+        let vi = resolve_variant_index(comp.def_id, comp.variant_index, comp.size_scale).unwrap_or(0);
+        let var_r = Rect::new(x, y, inner_w, 48);
+        theme::draw_panel_frame(canvas, var_r, BG_SURFACE, BORDER_SUBTLE)?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::UiRegular,
+            10,
+            TEXT_SECONDARY,
+            "Package",
+            var_r.x() + 8,
+            var_r.y() + 5,
+            frame,
+        )?;
+        let (cw, _) = text_cache.measure(fonts, FontRole::MonoBold, 10, variant.code)?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::MonoBold,
+            10,
+            ACCENT_CYAN,
+            variant.code,
+            var_r.x() + var_r.width() as i32 - cw as i32 - 8,
+            var_r.y() + 5,
+            frame,
+        )?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::UiRegular,
+            10,
+            TEXT_PRIMARY,
+            variant.label,
+            var_r.x() + 8,
+            var_r.y() + 18,
+            frame,
+        )?;
+
+        let minus_r = Rect::new(var_r.x() + 8, var_r.y() + 28, 18, 16);
+        let plus_r = Rect::new(var_r.x() + var_r.width() as i32 - 26, var_r.y() + 28, 18, 16);
+        let track_x = minus_r.x() + minus_r.width() as i32 + 6;
+        let track_w = (plus_r.x() - 6 - track_x).max(16) as u32;
+        let slider_hit = Rect::new(track_x, var_r.y() + 28, track_w, 16);
+        let track_r = Rect::new(track_x, var_r.y() + 33, track_w, 6);
+
+        theme::draw_control_box(
+            canvas,
+            minus_r,
+            state.hovered_widget == Some(WidgetId::SelectedSizeStep(-1)),
+            state.active_widget == Some(WidgetId::SelectedSizeStep(-1)),
+            false,
+        )?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::MonoBold,
+            10,
+            TEXT_PRIMARY,
+            "<",
+            minus_r.x() + 5,
+            minus_r.y() + 1,
+            frame,
+        )?;
+        hit_map.push(
+            minus_r,
+            WidgetId::SelectedSizeStep(-1),
+            WidgetAction::StepSelectedSize(-1),
+        );
+
+        theme::draw_control_box(
+            canvas,
+            plus_r,
+            state.hovered_widget == Some(WidgetId::SelectedSizeStep(1)),
+            state.active_widget == Some(WidgetId::SelectedSizeStep(1)),
+            false,
+        )?;
+        text_cache.draw(
+            canvas,
+            fonts,
+            FontRole::MonoBold,
+            10,
+            TEXT_PRIMARY,
+            ">",
+            plus_r.x() + 5,
+            plus_r.y() + 1,
+            frame,
+        )?;
+        hit_map.push(
+            plus_r,
+            WidgetId::SelectedSizeStep(1),
+            WidgetAction::StepSelectedSize(1),
+        );
+
+        theme::draw_panel_frame(canvas, track_r, BG_INPUT, BORDER_SUBTLE)?;
+        let frac = if variants.len() > 1 {
+            (vi as f32 / (variants.len() - 1) as f32).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let fill_w = ((track_w as f32) * frac).round() as u32;
+        if fill_w > 0 {
+            theme::fill_rect_color(
+                canvas,
+                Rect::new(track_r.x(), track_r.y(), fill_w, track_r.height()),
+                ACCENT_BLUE,
+            )?;
+        }
+        let knob_x = track_r.x() + (fill_w as i32).clamp(3, track_w as i32 - 3) - 4;
+        theme::draw_panel_frame(
+            canvas,
+            Rect::new(knob_x, var_r.y() + 29, 8, 14),
+            if state.hovered_widget == Some(WidgetId::SelectedSizeSlider) {
+                ACCENT_CYAN
+            } else {
+                TEXT_PRIMARY
+            },
+            BORDER_STRONG,
+        )?;
+        hit_map.push(
+            slider_hit,
+            WidgetId::SelectedSizeSlider,
+            WidgetAction::StartSizeSliderDrag(true),
+        );
+        y += 54;
+    } else if let Some((min_s, max_s)) = size_scale_bounds(def.electrical.model, def.footprint.pins.len()) {
         let size_r = Rect::new(x, y, inner_w, 26);
         theme::draw_panel_frame(canvas, size_r, BG_SURFACE, BORDER_SUBTLE)?;
         let scale_now = clamp_size_scale(
@@ -867,7 +997,7 @@ fn render_component_inspector(
             FontRole::UiRegular,
             11,
             TEXT_SECONDARY,
-            "Size",
+            "Scale",
             size_r.x() + 8,
             size_r.y() + 6,
             frame,
@@ -888,7 +1018,7 @@ fn render_component_inspector(
             frame,
         )?;
 
-        let minus_r = Rect::new(size_r.x() + 40, size_r.y() + 4, 18, 18);
+        let minus_r = Rect::new(size_r.x() + 44, size_r.y() + 4, 18, 18);
         let plus_r = Rect::new(val_x - 24, size_r.y() + 4, 18, 18);
         let track_x = minus_r.x() + minus_r.width() as i32 + 5;
         let track_w = (plus_r.x() - 5 - track_x).max(16) as u32;
@@ -1005,8 +1135,11 @@ fn render_component_inspector(
         });
         let stress = reading
             .and_then(|r| {
-                compute_component_stress_thermal(
+                compute_component_stress_thermal_for_variant(
                     def.electrical.model,
+                    comp.def_id,
+                    comp.variant_index,
+                    comp.size_scale,
                     &comp.params,
                     def.electrical.max_power_watts,
                     r.voltage_drop,
@@ -1021,8 +1154,11 @@ fn render_component_inspector(
             })
             .or_else(|| {
                 if comp.damaged {
-                    compute_component_stress_thermal(
+                    compute_component_stress_thermal_for_variant(
                         def.electrical.model,
+                        comp.def_id,
+                        comp.variant_index,
+                        comp.size_scale,
                         &comp.params,
                         def.electrical.max_power_watts,
                         0.0,
@@ -1051,14 +1187,28 @@ fn render_component_inspector(
             || eff_th.is_some()
         {
             let show_repair_row = comp.damaged || comp.damage > 0.0 || damaged_any;
+            let has_optical_ldr = matches!(
+                def.electrical.model,
+                ElectricalModelKind::SensorActuator(TransducerKind::Photoresistor)
+            );
+            let has_motion_sensor = matches!(
+                def.electrical.model,
+                ElectricalModelKind::SensorActuator(
+                    TransducerKind::OpticalMotion | TransducerKind::PirMotion
+                )
+            );
             let has_extra_line = comp.damaged
                 || stress.as_ref().is_some_and(|s| s.reverse_polarity)
-                || reading.is_some_and(|r| r.current_limited || r.over_current_limit || matches!(def.electrical.model, ElectricalModelKind::Led(_)));
+                || reading.is_some_and(|r| {
+                    r.current_limited
+                        || r.over_current_limit
+                        || matches!(def.electrical.model, ElectricalModelKind::Led(_))
+                });
             let mut card_h = 46u32;
             if eff_th.is_some() {
                 card_h += 16;
             }
-            if is_motor {
+            if is_motor || has_optical_ldr || has_motion_sensor {
                 card_h += 16;
             }
             if let Some(rs) = reg_telem {
@@ -1414,6 +1564,52 @@ fn render_component_inspector(
                     )?;
                     cy += 16;
                 }
+                if has_optical_ldr {
+                    let opt = state
+                        .transient
+                        .optical_field
+                        .ldr_readings
+                        .get(&comp.id)
+                        .copied()
+                        .unwrap_or_default();
+                    let ambient_pct = comp.param("illumination").unwrap_or(60.0).clamp(0.0, 100.0);
+                    let eff_pct = (ambient_pct + opt.optical_pct).clamp(0.0, 100.0);
+                    text_cache.draw(
+                        canvas,
+                        fonts,
+                        FontRole::MonoRegular,
+                        10,
+                        ACCENT_CYAN,
+                        &format!(
+                            "Optical: {:.1} lx | Eff {:.0}% ({} vis / {} blk)",
+                            opt.incident_lux, eff_pct, opt.visible_led_count, opt.occluded_led_count
+                        ),
+                        x + 8,
+                        cy,
+                        frame,
+                    )?;
+                    cy += 16;
+                }
+                if has_motion_sensor {
+                    let trig = r.logic_high;
+                    let (label, col) = if trig {
+                        ("Motion: TRIGGERED (OUT HIGH)", ACCENT_GREEN)
+                    } else {
+                        ("Motion: IDLE (No Target / Unpowered)", TEXT_SECONDARY)
+                    };
+                    text_cache.draw(
+                        canvas,
+                        fonts,
+                        FontRole::MonoBold,
+                        10,
+                        col,
+                        label,
+                        x + 8,
+                        cy,
+                        frame,
+                    )?;
+                    cy += 16;
+                }
             }
 
             if show_repair_row {
@@ -1737,7 +1933,9 @@ fn render_component_inspector(
                 )?;
             } else {
                 for (p_idx, spec) in def.electrical.params.iter().enumerate() {
-                    let row = Rect::new(x, y, inner_w, 54);
+                    let is_bool = spec.unit == ParamUnit::Boolean;
+                    let row_h = if is_bool { 54u32 } else { 74u32 };
+                    let row = Rect::new(x, y, inner_w, row_h);
                     theme::draw_panel_frame(canvas, row, BG_SURFACE, BORDER_SUBTLE)?;
 
                     text_cache.draw(
@@ -1753,7 +1951,7 @@ fn render_component_inspector(
                     )?;
 
                     let cur_val = comp.param(spec.key).unwrap_or(spec.default_value);
-                    if spec.unit == ParamUnit::Boolean {
+                    if is_bool {
                         let closed = cur_val >= 0.5;
                         let sw_rect = Rect::new(row.x() + 8, row.y() + 24, inner_w.saturating_sub(16), 22);
                         let sw_id = WidgetId::SwitchToggle(p_idx);
@@ -1777,6 +1975,24 @@ fn render_component_inspector(
                         )?;
                         hit_map.push(sw_rect, sw_id, WidgetAction::ToggleSwitchParam(p_idx));
                     } else {
+                        let scale = param_slider_scale(spec.key, spec.min_value, spec.max_value);
+                        let scale_tag = match scale {
+                            SliderScale::Logarithmic => "Log",
+                            SliderScale::Linear => "Lin",
+                        };
+                        let (stw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 9, scale_tag)?;
+                        text_cache.draw(
+                            canvas,
+                            fonts,
+                            FontRole::MonoRegular,
+                            9,
+                            TEXT_MUTED,
+                            scale_tag,
+                            row.x() + row.width() as i32 - stw as i32 - 8,
+                            row.y() + 6,
+                            frame,
+                        )?;
+
                         let editing = state
                             .param_edit
                             .as_ref()
@@ -1849,8 +2065,22 @@ fn render_component_inspector(
                             )?;
                             hit_map.push(rect, id, action);
                         }
+
+                        let slider_rect = Rect::new(row.x() + 8, row.y() + 51, inner_w.saturating_sub(16), 17);
+                        let slider_id = WidgetId::ParamSlider(p_idx);
+                        let frac = value_to_slider_frac(cur_val, spec.min_value, spec.max_value, scale);
+                        render_horizontal_slider(
+                            canvas,
+                            slider_rect,
+                            frac,
+                            state.hovered_widget == Some(slider_id),
+                            state.active_widget == Some(slider_id),
+                            slider_id,
+                            WidgetAction::StartValueSliderDrag(ValueSliderTarget::CompParam(p_idx)),
+                            hit_map,
+                        )?;
                     }
-                    y += 58;
+                    y += row_h as i32 + 5;
                 }
             }
         }

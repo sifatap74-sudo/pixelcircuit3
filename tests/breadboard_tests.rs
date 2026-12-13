@@ -70,6 +70,46 @@ fn breadboard_rotation_inverse_lookup_matches_forward_transform() {
 }
 
 #[test]
+fn all_11_breadboard_configurations_have_exact_counts_unique_labels_and_valid_coords() {
+    use std::collections::HashSet;
+
+    assert!(BreadboardKind::ALL.len() >= 10);
+    let expected = [
+        (BreadboardKind::Board170, 170),
+        (BreadboardKind::Board270, 270),
+        (BreadboardKind::Board300, 300),
+        (BreadboardKind::Board400, 400),
+        (BreadboardKind::Board500, 500),
+        (BreadboardKind::Board630, 630),
+        (BreadboardKind::Board700, 700),
+        (BreadboardKind::Board830, 830),
+        (BreadboardKind::Board1660, 1660),
+        (BreadboardKind::Board2390, 2390),
+        (BreadboardKind::Board3220, 3220),
+    ];
+
+    for (idx, (kind, count)) in expected.into_iter().enumerate() {
+        let bb = BreadboardInstance::new(
+            BreadboardId(idx as u32 + 1),
+            kind,
+            format!("BB{}", idx + 1),
+            GridPos::new(2, -3),
+            Rotation::Deg90,
+        );
+        assert_eq!(bb.holes().len(), count, "{kind:?} hole count");
+        let mut labels = HashSet::new();
+        let mut positions = HashSet::new();
+        for hole in bb.holes() {
+            assert!(labels.insert(hole.label.clone()), "duplicate label {} on {kind:?}", hole.label);
+            assert!(positions.insert(hole.local_pos), "overlapping hole pos on {kind:?}");
+            let world = bb.hole_world_pos(hole.id).unwrap();
+            let rev = bb.hole_at_world_pos(world).unwrap();
+            assert_eq!(rev.id, hole.id);
+        }
+    }
+}
+
+#[test]
 fn breadboard_dip8_straddles_trench_and_battery_resistor_led_simulates() {
     let catalog = ComponentCatalog::new();
     let mut topo = TopologyStore::new();

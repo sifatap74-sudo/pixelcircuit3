@@ -73,10 +73,7 @@ pub fn serialize_topology(topo: &TopologyStore) -> String {
     // Breadboards
     out.push_str("  \"breadboards\": [\n");
     for (idx, bb) in topo.breadboards().iter().enumerate() {
-        let kind_str = match bb.kind {
-            BreadboardKind::Board400 => "400",
-            BreadboardKind::Board830 => "830",
-        };
+        let kind_str = bb.kind.persistence_id();
         let comma = if idx + 1 < topo.breadboards().len() {
             ","
         } else {
@@ -108,8 +105,12 @@ pub fn serialize_topology(topo: &TopologyStore) -> String {
             Some(bid) => bid.0.to_string(),
             None => "null".to_string(),
         };
+        let vi_json = match comp.variant_index {
+            Some(vi) => vi.to_string(),
+            None => "null".to_string(),
+        };
         out.push_str(&format!(
-            "    {{\"id\": {}, \"def_id\": \"{}\", \"designator\": \"{}\", \"x\": {}, \"y\": {}, \"rot\": {}, \"size_scale\": {:.2}, \"locked\": {}, \"locked_board\": {}, \"damage\": {:.4}, \"damaged\": {}, \"temp_c\": {:.3}, \"params\": {{",
+            "    {{\"id\": {}, \"def_id\": \"{}\", \"designator\": \"{}\", \"x\": {}, \"y\": {}, \"rot\": {}, \"size_scale\": {:.2}, \"variant_index\": {}, \"locked\": {}, \"locked_board\": {}, \"damage\": {:.4}, \"damaged\": {}, \"temp_c\": {:.3}, \"params\": {{",
             comp.id.0,
             escape_json(comp.def_id),
             escape_json(&comp.designator),
@@ -117,6 +118,7 @@ pub fn serialize_topology(topo: &TopologyStore) -> String {
             comp.origin.y,
             comp.rotation.degrees(),
             comp.size_scale,
+            vi_json,
             comp.locked,
             lb_json,
             comp.damage,
@@ -281,10 +283,9 @@ pub fn deserialize_topology(
         for item in bbs {
             let m = item.as_object()?;
             let id = m.get("id").and_then(|v| v.as_i64()).ok_or("bb id")? as u32;
-            let kind = match m.get("kind").and_then(|v| v.as_str()).unwrap_or("400") {
-                "830" => BreadboardKind::Board830,
-                _ => BreadboardKind::Board400,
-            };
+            let kind_str = m.get("kind").and_then(|v| v.as_str()).unwrap_or("400");
+            let kind = BreadboardKind::from_persistence_id(kind_str)
+                .unwrap_or(BreadboardKind::Board400);
             let designator = m
                 .get("designator")
                 .and_then(|v| v.as_str())
@@ -378,6 +379,12 @@ pub fn deserialize_topology(
                 }
             }
 
+            let variant_index = m
+                .get("variant_index")
+                .and_then(|v| v.as_i64())
+                .filter(|&vi| vi >= 0)
+                .map(|vi| vi as usize);
+
             topo.insert_loaded_component(ComponentInstance {
                 id: ComponentId(id),
                 def_id: def.id,
@@ -386,6 +393,7 @@ pub fn deserialize_topology(
                 rotation: rot,
                 params,
                 size_scale,
+                variant_index,
                 locked,
                 locked_board,
                 damage,

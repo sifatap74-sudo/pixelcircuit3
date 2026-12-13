@@ -93,6 +93,65 @@ fn bench_power_supply_is_permanent_and_powers_wired_led_with_cv_cc() {
 }
 
 #[test]
+fn bench_power_supply_supports_0_to_200v_and_1ma_to_1000a_cc_cv() {
+    let catalog = ComponentCatalog::new();
+    let mut topo = TopologyStore::new();
+    let psu = topo.ensure_bench_supply(&catalog);
+
+    let r = topo
+        .add_component("resistor", GridPos::new(0, 0), Rotation::Deg0, &catalog)
+        .unwrap();
+    topo.set_component_param(r, "power_rating", 250_000.0);
+
+    topo.add_wire(
+        Endpoint::Terminal(TerminalRef::new(psu, PinId(2))),
+        Endpoint::Terminal(TerminalRef::new(r, PinId(1))),
+        vec![],
+    )
+    .unwrap();
+    topo.add_wire(
+        Endpoint::Terminal(TerminalRef::new(r, PinId(2))),
+        Endpoint::Terminal(TerminalRef::new(psu, PinId(1))),
+        vec![],
+    )
+    .unwrap();
+
+    let mut ws = SolverWorkspace::new();
+
+    // High voltage: 200V into 1 kOhm (1A limit) -> ~200V CV, ~0.2A
+    topo.set_component_param(psu, "enabled", 1.0);
+    topo.set_component_param(psu, "voltage", 200.0);
+    topo.set_component_param(psu, "i_limit", 1.0);
+    topo.set_component_param(psu, "r_internal", 0.05);
+    topo.set_component_param(r, "resistance", 1000.0);
+    let nl_hv = compile_netlist(&topo, &catalog);
+    let sol_hv = solve_dc(&topo, &nl_hv, &catalog, &mut ws).unwrap();
+    assert!(sol_hv.converged);
+    assert!(!sol_hv.component_readings[&psu].current_limited);
+    assert!(approx_eq(sol_hv.component_readings[&psu].voltage_drop, 199.99, 0.05));
+
+    // Low current CC: 200V, 0.001A (1mA) into 10 kOhm -> CC folds voltage down to 10V at 0.001A
+    topo.set_component_param(psu, "i_limit", 0.001);
+    topo.set_component_param(r, "resistance", 10_000.0);
+    let nl_lo = compile_netlist(&topo, &catalog);
+    let sol_lo = solve_dc(&topo, &nl_lo, &catalog, &mut ws).unwrap();
+    assert!(sol_lo.converged);
+    assert!(sol_lo.component_readings[&psu].current_limited);
+    assert!(approx_eq(sol_lo.component_readings[&psu].current_amps, 0.001, 1e-6));
+    assert!(approx_eq(sol_lo.component_readings[&psu].voltage_drop, 10.0, 1e-3));
+
+    // High current CC: 200V, 1000A into 0.1 Ohm -> CC clamps at 1000A, 100V across load
+    topo.set_component_param(psu, "i_limit", 1000.0);
+    topo.set_component_param(r, "resistance", 0.1);
+    let nl_hi = compile_netlist(&topo, &catalog);
+    let sol_hi = solve_dc(&topo, &nl_hi, &catalog, &mut ws).unwrap();
+    assert!(sol_hi.converged);
+    assert!(sol_hi.component_readings[&psu].current_limited);
+    assert!(approx_eq(sol_hi.component_readings[&psu].current_amps, 1000.0, 1e-3));
+    assert!(approx_eq(sol_hi.component_readings[&psu].voltage_drop, 100.0, 1e-2));
+}
+
+#[test]
 fn led_illumination_requires_closed_forward_biased_powered_circuit() {
     let catalog = ComponentCatalog::new();
     let mut topo = TopologyStore::new();
