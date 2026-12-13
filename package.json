@@ -1,0 +1,13 @@
+{
+  "name": "pixelcircuit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AI Studio preview server for the PixelCircuit native Rust + SDL2 electronics simulator",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "node --check server.mjs",
+    "lint": "node --check server.mjs",
+    "start": "node server.mjs"
+  }
+}

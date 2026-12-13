@@ -20,6 +20,47 @@ Record every substantive change under `[Unreleased]` (or a new version heading w
 
 ---
 
+## [Unreleased] — 2026-12-12 (Fix 1: Potentiometer Wiper Percentage Bug)
+
+### Fixed
+- Unified potentiometer `"wiper"` handling on `0.0..=100.0` (`ParamUnit::Percent`, default `50.0%`) across workspace mouse wheel (`src/main.rs`), keyboard Left/Right arrows (`src/main.rs`), and live sprite variant indexing (`src/render/sprites.rs`) so all input, UI, rendering, persistence, and MNA simulation layers agree.
+- Removed snapshot-duplicate definitions (`OverlapSelectionMenu` in `src/app/state.rs`; `refresh_workspace_hover`, `render_overlap_menu`, and duplicate `WindowEvent::FocusLost` arm in `src/main.rs`; duplicate `Potentiometer`/`Photoresistor` match arms and duplicate `draw_horizontal_cylinder`/`draw_shaded_dome`/`draw_toroid` methods in `src/render/sprites.rs`) so the crate builds cleanly.
+- Added potentiometer regression tests in `tests/potentiometer_tests.rs`, `src/render/sprites.rs`, and `src/main.rs`.
+
+### Verification
+- `cargo test --test potentiometer_tests` (`3/3` passed), `cargo test --bin pixelcircuit` (`9/9` passed), `cargo test --all-targets` (`101/101` passed across `src/main.rs` and `20` integration suites in `tests/`), and `cargo build --bin pixelcircuit` (`0` warnings).
+
+---
+
+## [Unreleased] — 2026-12-12 (AI Studio Preview Dev Server)
+
+### Added
+- Added zero-dependency Node.js preview server (`package.json`, `server.mjs`) bound to `0.0.0.0:3000` with `/health` and project/setup overview so AI Studio's preview server boots cleanly without modifying the native Rust/SDL2 application.
+
+### Verification
+- `npm run lint` (`node --check server.mjs`), `npm run build`, dev server restart on port `3000`, and `GET http://127.0.0.1:3000/health` (`200 OK`) passed. Rust `cargo` was unavailable in this Node-only container (no `.rs` files were modified).
+
+---
+
+## [Unreleased] — Realism, Component Library, Variants & UI Interaction Overhaul
+
+### Added / Changed
+- **Component Variants & Breadboard Expansion (`src/core/variants.rs`, `src/core/breadboard.rs`, `src/core/catalog.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`)**:
+  - Added datasheet-backed part variants across resistors, LEDs, capacitors, inductors, diodes, BJTs, MOSFETs, switches, motors, transformers, and optical/motion sensors with persisted `variant_idx` compatibility (`src/core/persistence.rs`).
+  - Expanded breadboard catalog to 11 geometries (`170` to `3220` points).
+- **Coupled Transformers, Optical Field & Motion Sensors (`src/sim/optics.rs`, `src/sim/dc.rs`, `src/sim/transient.rs`, `tests/optics_motion_transformer_tests.rs`)**:
+  - Added galvanic-isolated step-down, 1:1 isolation, and step-up `Transformer` support with turns ratio `Np:Ns`, magnetizing inductance state `I_m`, DC collapse, winding resistance, and `VA` ratings.
+  - Added 2D ray-occluded optical coupling from energized LEDs to `ldr_sensor` and distinct `motion_optical` (`FC-51`) vs `motion_pir` (`HC-SR501`) models.
+- **Interactive UI Controls, Live Editing & Floating DMM (`src/ui/controls.rs`, `src/ui/inspector_panel.rs`, `src/ui/library_panel.rs`, `src/ui/multimeter_window.rs`, `src/render/workspace_view.rs`, `src/main.rs`)**:
+  - Added inspector variant picker and live parameter sliders, floating terminal-first hover priority + tooltips, overlapping component selection menu, live momentary pushbutton press/release, mouse-wheel/arrow potentiometer adjustment, immediate live param/switch updates, and improved DMM overrange/unit formatting.
+- **Procedural 3D-Shaded Hardware Sprites & Warning Cleanup (`src/render/sprites.rs`, `src/app/state.rs`, `src/app/commands.rs`, `src/render/text_cache.rs`, `src/ui/hit_map.rs`)**:
+  - Redesigned catalog sprites using cylindrical/dome/toroidal procedural shading, package-accurate footprints, and live rotating potentiometer shaft; removed remaining `dead_code` warnings across the workspace.
+
+### Verification
+- `cargo test --all-targets`: **95/95 passing** (`89` integration tests across `19` files + `6` unit tests in `src/main.rs`); `cargo build --bin pixelcircuit`: clean build with `0` compiler warnings (`rustc 1.100.1`). Note: live graphical SDL2 window rendering was not interactively launched in this headless container.
+
+---
+
 ## [Unreleased] — Realism, Component Library, Variants & UI Interaction Overhaul
 
 ### Added / Changed

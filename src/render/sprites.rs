@@ -307,8 +307,8 @@ pub fn component_sprite_variant_live(
                 .iter()
                 .find(|(k, _)| *k == "wiper")
                 .map(|(_, v)| *v)
-                .unwrap_or(0.5);
-            (wiper.clamp(0.0, 1.0) * 16.0).round() as u32
+                .unwrap_or(50.0);
+            ((wiper.clamp(0.0, 100.0) / 100.0) * 16.0).round() as u32
         }
         ElectricalModelKind::SensorActuator(TransducerKind::Photoresistor) => {
             let lux = params
@@ -3498,6 +3498,19 @@ mod tests {
         let r0 = component_sprite_variant_live(def, &[], Some(&rev), 0.0, 0);
         let r3 = component_sprite_variant_live(def, &[], Some(&rev), 0.0, 3);
         assert_eq!((r0, r3), (1, 8));
+    }
+
+    #[test]
+    fn potentiometer_wiper_sprite_maps_zero_to_hundred_percent() {
+        let catalog = ComponentCatalog::new();
+        let def = catalog.by_id("potentiometer").unwrap();
+
+        assert_eq!(component_sprite_variant_live(def, &[], None, 0.0, 0), 8);
+        assert_eq!(component_sprite_variant_live(def, &[("wiper", 0.0)], None, 0.0, 0), 0);
+        assert_eq!(component_sprite_variant_live(def, &[("wiper", 25.0)], None, 0.0, 0), 4);
+        assert_eq!(component_sprite_variant_live(def, &[("wiper", 50.0)], None, 0.0, 0), 8);
+        assert_eq!(component_sprite_variant_live(def, &[("wiper", 75.0)], None, 0.0, 0), 12);
+        assert_eq!(component_sprite_variant_live(def, &[("wiper", 100.0)], None, 0.0, 0), 16);
     }
 }
 

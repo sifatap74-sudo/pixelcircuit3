@@ -43,6 +43,15 @@
   - Galvanically isolated step-down, 1:1 isolation, and step-up `Transformer` model with winding resistance, magnetizing saturation (`I_m`), DC collapse, and VA overload protection.
   - 2D ray-occluded illuminance coupling from LEDs to `ldr_sensor` and differential physics for `motion_optical` (`FC-51`) vs `motion_pir` (`HC-SR501`).
 
+- **Component Variant Library & Expanded Breadboards** (`src/core/variants.rs`, `src/core/breadboard.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`):
+  - Package/value variants for resistors, LEDs, capacitors, inductors, diodes, BJTs, MOSFETs, switches, motors, transformers, and motion/optical sensors syncing real datasheet ratings, footprints, and persisted `variant_idx`.
+  - 11 breadboard geometries (`170` to `3220` tie-points) with trench isolation and split/continuous power rails.
+- **Procedural 3D-Shaded Hardware Sprites & Interactive Workbench Controls** (`src/render/sprites.rs`, `src/ui/controls.rs`, `src/main.rs`):
+  - Physical cylinder/dome/toroid shaders across the catalog, rotating live potentiometer wiper shaft, floating terminal-first hover & tooltips, overlapping component picker menu, inspector continuous sliders, live momentary pushbutton, and mouse-wheel/arrow potentiometer adjustment.
+- **Coupled Transformers, Optical Ray Field & Motion Sensors** (`src/sim/optics.rs`, `src/sim/dc.rs`, `src/sim/transient.rs`, `tests/optics_motion_transformer_tests.rs`):
+  - Galvanically isolated step-down, 1:1 isolation, and step-up `Transformer` model with winding resistance, magnetizing saturation (`I_m`), DC collapse, and VA overload protection.
+  - 2D ray-occluded illuminance coupling from LEDs to `ldr_sensor` and differential physics for `motion_optical` (`FC-51`) vs `motion_pir` (`HC-SR501`).
+
 ### Real Arduino Uno R3 & ATmega328P Co-Simulation
 - **ATmega328P Hardware Emulator** (`src/sim/avr/`, `tests/avr_atmega328p_tests.rs`):
   - 16 MHz AVR instruction execution engine (32 KB Flash, 2 KB SRAM, 1 KB EEPROM), Timer0/1/2 PWM, 10-bit ADC, USART0 RX/TX serial, INT0/1 & PCINT interrupts, Intel HEX & ELF32 loaders, built-in `AvrAsm`, and 4 runnable example sketches.

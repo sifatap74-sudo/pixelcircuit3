@@ -3,36 +3,38 @@
 > Shared multi-account handoff file. Update after every meaningful development checkpoint and before switching Google AI Studio / Antigravity accounts.
 
 ## 1. Current objective
-Completed the 14-phase **Realism, Component Library, Variants, Physics & Interaction Overhaul** (variants, 11 breadboard sizes, DMM upgrades, optics ray field, `motion_optical`/`motion_pir`, coupled step-up/down `Transformer`, inspector sliders, floating hover/overlap selection, live momentary/potentiometer controls, procedural 3D-shaded sprites, warning cleanup, and full test/doc verification). No active task currently claimed.
+Completed **Fix 1: Potentiometer Wiper Percentage Bug** (`0–100%` unified internal & UI/render representation) and installed Rust + SDL2 in the container. Waiting for user approval before starting the next isolated audit fix.
 
 ## 2. Completed work
-- **Variants & Expanded Breadboards**: Added `src/core/variants.rs` + 11 breadboard geometries (`breadboard_170`..`breadboard_3220`) in `src/core/breadboard.rs` and `src/core/catalog.rs`, synced with `.pxc` persistence (`tests/variants_tests.rs`, `tests/breadboard_tests.rs`).
-- **DMM, Optics, Motion Sensors & Coupled Transformer**: Added `src/sim/optics.rs` (2D ray-occluded illuminance coupling LEDs to `ldr_sensor`), `motion_optical` vs `motion_pir` physical differentiation, and galvanic-isolated step-up/step-down `Transformer` solver + `I_m` magnetizing state in `src/sim/dc.rs` and `src/sim/transient.rs` (`tests/optics_motion_transformer_tests.rs`).
-- **Interactive UI & Live Workbench Controls**: Added `src/ui/controls.rs` continuous sliders, variant selector (`src/ui/inspector_panel.rs`), library scroll thumb (`src/ui/library_panel.rs`), DMM formatting (`src/ui/multimeter_window.rs`), terminal-priority hover + tooltips (`src/render/workspace_view.rs`), overlapping component popup menu, live momentary pushbutton, wheel/arrow potentiometer wiper adjustment, and immediate running parameter/switch updates (`src/main.rs`).
-- **Procedural Hardware Sprite Redesign**: Added cylindrical, dome, and toroidal 3D procedural shaders and redesigned package visuals across all catalog components in `src/render/sprites.rs`, including live rotating potentiometer shafts.
-- **Warning Cleanup & Documentation Sync**: Removed unused `dead_code` items (`ActiveCursor::SizeNWSE`, `MoveDragState::start_grid`, `AppState::snap_to_grid`, `CommandHistory::can_undo`/`can_redo`, `TextCache::entry_count`, `WidgetAction::SelectCatalogItem`) and updated `ARCHITECTURE.md`, `ROADMAP.md`, `CURRENT_STATE.md`, `CHANGELOG.md`, and `TASK_HANDOFF.md`.
+- **Fix 1 — Potentiometer Wiper Percentage Consistency (`src/main.rs`, `src/render/sprites.rs`, `tests/potentiometer_tests.rs`)**:
+  - Updated workspace mouse wheel (`adjust_pot_wiper_wheel`: `±2%/notch`, fallback `50.0%`, clamped `0.0..=100.0`) and Left/Right arrow keys (`adjust_pot_wiper_key`: `±5%` normal / `±1%` with `Shift`, fallback `50.0%`, clamped `0.0..=100.0`) in `src/main.rs`.
+  - Updated `component_sprite_variant_live` for `ElectricalModelKind::Potentiometer` in `src/render/sprites.rs` to convert `wiper` (`0.0..=100.0`, fallback `50.0`) via `(wiper.clamp(0.0, 100.0) / 100.0 * 16.0).round()` into sprite shaft frame `0..=16`.
+  - Cleaned up pre-existing snapshot duplicate definitions in `src/app/state.rs`, `src/main.rs`, and `src/render/sprites.rs` that prevented compilation.
+  - Added regression tests covering `0%`, `25%`, `50%`, `75%`, `100%`, wheel/keyboard/slider adjustment, divider voltage & ohmmeter resistance division, and `.pxc` save/load persistence.
+- **Rust & SDL2 Toolchain Setup**: Installed `rustc 1.100.1`, `cargo 1.100.1`, `pkg-config`, `libsdl2-dev` (`2.26.5`), and `libsdl2-ttf-dev` (`2.20.1`).
+- **AI Studio Preview Dev Server & Audit Report Deliverable**: `package.json`, `server.mjs`, and `PixelCircuit_Component_Audit_Report.docx` active on port `3000`.
 
 ## 3. Current implementation state
-- **Headless Simulation & Core (`src/lib.rs` -> `core`, `sim`)**: 57 catalog parts (`56` `BUILTIN_DEFS` + `BENCH_POWER_SUPPLY_DEF`), datasheet variants, 2D optical field, coupled transformers, nonlinear MNA + Backward Euler reactive + thermal RC + ATmega328P Uno R3 co-simulation all compile and pass headless tests cleanly.
-- **Desktop Workbench (`src/main.rs`, `src/app/`, `src/render/`, `src/ui/`)**: Compiles cleanly with zero warnings; pixel-level sprite rendering and interactive mouse/keyboard ergonomics have not been visually inspected inside a live X11/Wayland SDL2 window in this headless container.
+- **Headless Simulation & Core (`src/lib.rs` -> `core`, `sim`)**: 57 catalog parts (`56` `BUILTIN_DEFS` + `BENCH_POWER_SUPPLY_DEF`), all compile and pass `92/92` integration tests across `20` test files in `tests/`.
+- **Desktop Workbench (`src/main.rs`, `src/app/`, `src/render/`, `src/ui/`)**: Compiles cleanly with `0` warnings and passes `9/9` binary unit tests; pixel-level SDL2 window rendering and live mouse/keyboard events have not been visually inspected inside a graphical X11/Wayland display server in this headless container.
+- **AI Studio Preview Server (`package.json`, `server.mjs`)**: Runs on port `3000` (`node v22.23.5`).
 
 ## 4. Modified files
-- Core & Sim: `src/core/{variants,breadboard,catalog,electrical,datasheet,topology,persistence}.rs`, `src/sim/{mod,optics,dc,transient}.rs`
-- App, Render & UI: `src/app/{state,commands}.rs`, `src/render/{sprites,text_cache,workspace_view}.rs`, `src/ui/{mod,controls,hit_map,inspector_panel,library_panel,multimeter_window}.rs`, `src/main.rs`
-- Tests: `tests/{variants_tests,optics_motion_transformer_tests,persistence_tests,refinements_tests,upgrade_tests,breadboard_tests}.rs`
-- Docs: `ARCHITECTURE.md`, `ROADMAP.md`, `CURRENT_STATE.md`, `CHANGELOG.md`, `TASK_HANDOFF.md`
+- Rust Code & Tests: `src/main.rs`, `src/render/sprites.rs`, `src/app/state.rs`, `tests/potentiometer_tests.rs`
+- Docs: `CURRENT_STATE.md`, `CHANGELOG.md`, `TASK_HANDOFF.md`
 
 ## 5. Tests and verification
-- **Executed in this session (`2026-12-12`) after final code edits (`rustc 1.100.1` / `cargo 1.100.1`)**:
-  - `export PATH="/root/.cargo/bin:$PATH" && cargo test --all-targets`: **95 / 95 passed** (`0` failed, `0` ignored — `89` integration tests across `19` test suites in `tests/` + `6` unit tests in `src/main.rs`).
-  - `export PATH="/root/.cargo/bin:$PATH" && cargo build --bin pixelcircuit`: **Passed with 0 compiler warnings**.
-  - `ls -la .git`: `No such file or directory` (no Git repository initialized).
+- **Executed in current session (`rustc 1.100.1` / `cargo 1.100.1`, `sdl2 2.26.5`, `SDL2_ttf 2.20.1`)**:
+  - `cargo test --test potentiometer_tests`: **3 / 3 passed**.
+  - `cargo test --bin pixelcircuit`: **9 / 9 passed**.
+  - `cargo test --all-targets`: **101 / 101 passed** (`0` failed, `0` ignored — `92` integration tests across `20` test suites in `tests/` + `9` unit tests in `src/main.rs`).
+  - `cargo build --bin pixelcircuit`: **Passed with 0 compiler warnings**.
 - **Unverified Runtime Checks**:
   - Live interactive SDL2 window visual rendering & input (no graphical X11/Wayland session in this headless container).
   - External `arduino-cli` / `avr-gcc` compilation (`src/sim/mcu_toolchain.rs`).
 
 ## 6. Exact stopping point
-All 14 phases of the Realism, Component Library & Interaction overhaul are implemented, compiled with 0 warnings, tested (`95/95` passing), and documented across all five project status docs.
+Fix 1 (Potentiometer Wiper Percentage Bug) is complete, compiled with `0` warnings, and verified with `101/101` tests passing. Stopped and awaiting user approval before starting another fix.
 
 ## 7. Remaining work
 1. **GitHub Repository Setup (Requires User Action)**: Initialize/connect the shared GitHub repository (`git init`, `git remote add origin <URL>`, initial commit & push) so separate AI Studio imports can synchronize.

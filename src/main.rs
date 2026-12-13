@@ -437,6 +437,18 @@ fn main() -> Result<(), String> {
             frame,
         )?;
 
+        render_overlap_menu(
+            &mut canvas,
+            win_w,
+            win_h,
+            &state,
+            &catalog,
+            &mut hit_map,
+            &mut fonts,
+            &mut text_cache,
+            frame,
+        )?;
+
         render_explanation_window(
             &mut canvas,
             win_w,
@@ -1353,7 +1365,7 @@ fn handle_event(
                         .and_then(|c| {
                             catalog.by_id(c.def_id).map(|def| {
                                 (
-                                    c.param("wiper").unwrap_or(0.5),
+                                    c.param("wiper").unwrap_or(50.0),
                                     c.designator.clone(),
                                     def.electrical.model == ElectricalModelKind::Potentiometer,
                                 )
@@ -1371,7 +1383,7 @@ fn handle_event(
                             )
                             .contains(&pot_id)
                         {
-                            let next = (cur_wiper + y as f64 * 0.02).clamp(0.0, 1.0);
+                            let next = adjust_pot_wiper_wheel(cur_wiper, y);
                             if (next - cur_wiper).abs() > 1e-6 {
                                 state.history.execute(
                                     format!("Adjust {designator} wiper"),
@@ -1851,7 +1863,7 @@ fn handle_event(
                             .and_then(|c| {
                                 catalog.by_id(c.def_id).map(|def| {
                                     (
-                                        c.param("wiper").unwrap_or(0.5),
+                                        c.param("wiper").unwrap_or(50.0),
                                         c.designator.clone(),
                                         def.electrical.model == ElectricalModelKind::Potentiometer,
                                     )
@@ -1860,8 +1872,7 @@ fn handle_event(
                         {
                             if is_pot {
                                 let dir = if key == Keycode::Right { 1.0 } else { -1.0 };
-                                let step = if mods.shift { 0.01 } else { 0.05 };
-                                let next = (cur_wiper + dir * step).clamp(0.0, 1.0);
+                                let next = adjust_pot_wiper_key(cur_wiper, dir, mods.shift);
                                 if (next - cur_wiper).abs() > 1e-6 {
                                     state.history.execute(
                                         format!("Adjust {designator} wiper"),
@@ -3746,6 +3757,88 @@ fn step_param_value(current: f64, unit: ParamUnit, dir: i32) -> f64 {
             } else {
                 current / 1.5
             }
+        }
+    }
+}
+
+fn adjust_pot_wiper_wheel(current_pct: f64, wheel_y: i32) -> f64 {
+    (current_pct + wheel_y as f64 * 2.0).clamp(0.0, 100.0)
+}
+
+fn adjust_pot_wiper_key(current_pct: f64, dir: f64, fine_shift: bool) -> f64 {
+    let step = if fine_shift { 1.0 } else { 5.0 };
+    (current_pct + dir * step).clamp(0.0, 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn potentiometer_keyboard_and_wheel_adjust_zero_to_hundred_percent() {
+        // Default 50% steps cleanly in 0..=100% without collapsing to 0..=1
+        assert!((adjust_pot_wiper_wheel(50.0, 1) - 52.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_wheel(50.0, -1) - 48.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_wheel(99.0, 2) - 100.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_wheel(1.0, -2) - 0.0).abs() < 1e-9);
+
+        assert!((adjust_pot_wiper_key(50.0, 1.0, false) - 55.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_key(50.0, -1.0, false) - 45.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_key(50.0, 1.0, true) - 51.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_key(50.0, -1.0, true) - 49.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_key(98.0, 1.0, false) - 100.0).abs() < 1e-9);
+        assert!((adjust_pot_wiper_key(2.0, -1.0, false) - 0.0).abs() < 1e-9);
+
+        assert!((step_param_value(50.0, ParamUnit::Percent, 1) - 55.0).abs() < 1e-9);
+        assert!((step_param_value(50.0, ParamUnit::Percent, -1) - 45.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn potentiometer_mouse_slider_sets_exact_percentages_and_preserves_resistance() {
+        let catalog = ComponentCatalog::new();
+        let mut state = AppState::new(&catalog);
+        let pot_id = state
+            .topology
+            .add_component(
+                "potentiometer",
+                GridPos::new(0, 0),
+                pixelcircuit::core::coord::Rotation::Deg0,
+                &catalog,
+            )
+            .unwrap();
+        state
+            .topology
+            .set_component_param(pot_id, "resistance", 25_000.0);
+
+        let track_x = 100;
+        let track_w = 200;
+        for (mouse_x, expected_pct) in [
+            (100, 0.0),
+            (150, 25.0),
+            (200, 50.0),
+            (250, 75.0),
+            (300, 100.0),
+        ] {
+            apply_value_slider_x(
+                ValueSliderTarget::CompParam(1),
+                pot_id,
+                track_x,
+                track_w,
+                mouse_x,
+                &mut state,
+                &catalog,
+            );
+            let comp = state.topology.component(pot_id).unwrap();
+            let wiper = comp.param("wiper").unwrap();
+            let resistance = comp.param("resistance").unwrap();
+            assert!(
+                (wiper - expected_pct).abs() < 1e-6,
+                "expected {expected_pct}%, got {wiper}%"
+            );
+            assert!(
+                (resistance - 25_000.0).abs() < 1e-6,
+                "resistance must stay 25k, got {resistance}"
+            );
         }
     }
 }
