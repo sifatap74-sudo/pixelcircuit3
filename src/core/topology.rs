@@ -754,6 +754,7 @@ impl TopologyStore {
                     | "bjt_npn"
                     | "bjt_pnp"
                     | "mosfet_n"
+                    | "mosfet_p"
                     | "reg_7805"
                     | "reg_lm317"
                     | "reg_ams1117_33"
@@ -1060,6 +1061,17 @@ impl TopologyStore {
             }
             if let Some(rpm) = v.motor_rpm_nom {
                 comp.set_param("rpm_nominal", rpm);
+            }
+        }
+        if matches!(def_id, "bjt_npn" | "bjt_pnp") {
+            if let Some(bp) = v.bjt_profile {
+                comp.set_param("beta", bp.beta_nom);
+            }
+        }
+        if matches!(def_id, "mosfet_n" | "mosfet_p") {
+            if let Some(mp) = v.mosfet_profile {
+                comp.set_param("v_th", mp.v_th_typ);
+                comp.set_param("rds_on", mp.rds_on_nom);
             }
         }
     }

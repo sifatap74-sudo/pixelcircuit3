@@ -7,7 +7,8 @@ use crate::core::datasheet::{
     BuckSolverProfile, McuGpioDriver, RegulatorSolverProfile,
 };
 use crate::core::electrical::{
-    ElectricalModelKind, GateKind, LinearRegulatorModel, SimSupportLevel, TransducerKind,
+    component_ratings_for_variant, ElectricalModelKind, GateKind, LinearRegulatorModel,
+    SimSupportLevel, TransducerKind,
 };
 use crate::core::geometry::PinId;
 use crate::core::netlist::{CompiledNetlist, NetId};
@@ -108,6 +109,25 @@ pub struct UnoSolveReadback {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TransistorTelemetry {
+    pub part_number: &'static str,
+    pub package_name: &'static str,
+    pub region: &'static str,
+    pub is_bjt: bool,
+    pub is_darlington: bool,
+    pub is_positive_polarity: bool,
+    pub v_1_3: f64,
+    pub v_2_3: f64,
+    pub v_1_2: f64,
+    pub i_ctrl_amps: f64,
+    pub i_main_amps: f64,
+    pub effective_gain_or_rds: f64,
+    pub r_theta_ja_c_per_w: f64,
+    pub t_junction_max_c: f64,
+    pub fault_tag: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DcSolution {
     pub node_voltages: HashMap<NetId, f64>,
     pub component_readings: HashMap<ComponentId, ComponentDcReading>,
@@ -119,6 +139,7 @@ pub struct DcSolution {
     pub timer555_next_q: HashMap<ComponentId, bool>,
     pub uno_telemetry: HashMap<ComponentId, UnoSolveReadback>,
     pub xfmr_next_im: HashMap<ComponentId, f64>,
+    pub transistor_telemetry: HashMap<ComponentId, TransistorTelemetry>,
 }
 
 impl DcSolution {
@@ -164,6 +185,7 @@ pub struct ReactiveHistory {
     pub motor_bemf: HashMap<ComponentId, f64>,
     pub reg_thermal_shutdown: HashMap<ComponentId, bool>,
     pub uno_snapshots: HashMap<ComponentId, UnoElectricalSnapshot>,
+    pub mos_cap_stamps: HashMap<ComponentId, (f64, f64)>,
     pub multimeter_shunt: Option<(NetId, NetId)>,
 }
 
@@ -337,7 +359,14 @@ pub fn solve_mna_nonlinear(
                     diode_vd.insert(comp.id, 0.35);
                 }
                 ElectricalModelKind::Bjt { .. } => {
-                    bjt_vbe.insert(comp.id, 0.4);
+                    let is_darl = crate::core::variants::resolve_variant(
+                        comp.def_id,
+                        comp.variant_index,
+                        comp.size_scale,
+                    )
+                    .and_then(|v| v.bjt_profile)
+                    .is_some_and(|bp| bp.is_darlington);
+                    bjt_vbe.insert(comp.id, if is_darl { 0.9 } else { 0.4 });
                     bjt_vbc.insert(comp.id, -0.5);
                 }
                 ElectricalModelKind::Mosfet { .. } => {
@@ -815,25 +844,57 @@ pub fn solve_mna_nonlinear(
                         stamp_current_source(ws, &net_to_var, na, nb, i_eq);
                     }
                     ElectricalModelKind::Bjt { is_npn } => {
-                        let beta = comp.param("beta").unwrap_or(120.0).clamp(10.0, 800.0);
-                        let alpha_f = beta / (beta + 1.0);
-                        let alpha_r = 0.5;
+                        let (_, _, prof) = resolved_bjt_variant(comp, is_npn);
                         let sign = if is_npn { 1.0 } else { -1.0 };
+                        let beta_mid = comp
+                            .param("beta")
+                            .unwrap_or(prof.beta_nom)
+                            .clamp(5.0, 10_000.0);
 
-                        let vf_tc = def.datasheet.thermal.and_then(|th| th.vf_tempco_v_per_c);
-                        let v_be_nom = effective_vf_at_temp(0.68, comp.temp_c, vf_tc);
+                        let vf_tc = if prof.is_darlington { -0.004 } else { -0.002 };
+                        let v_be_nom =
+                            effective_vf_at_temp(prof.v_be_on_nom, comp.temp_c, Some(vf_tc));
+                        let v_bc_nom =
+                            effective_vf_at_temp(prof.v_bc_on_nom, comp.temp_c, Some(-0.002));
+                        let i_cal = if prof.is_darlington { 0.1 } else { 1e-2 };
                         let vt = diode_thermal_voltage_v(comp.temp_c);
+
                         let v_be = bjt_vbe[&comp.id];
                         let v_bc = bjt_vbc[&comp.id];
-                        let (gf, if_eq) = linearize_diode(v_be, v_be_nom, 1e-3, 2.0, None, vt);
-                        let (gr, ir_eq) = linearize_diode(v_bc, v_be_nom, 1e-3, 2.0, None, vt);
+                        let (gf, if_eq) = linearize_diode(
+                            v_be,
+                            v_be_nom,
+                            i_cal,
+                            prof.r_be_series,
+                            None,
+                            vt,
+                        );
+                        let (gr, ir_eq) = linearize_diode(
+                            v_bc,
+                            v_bc_nom,
+                            1e-2,
+                            prof.r_be_series.max(1.0),
+                            None,
+                            vt,
+                        );
+
+                        let i_f_est =
+                            eval_diode_current(v_be, v_be_nom, i_cal, prof.r_be_series, None, vt);
+                        let beta_eff =
+                            bjt_effective_beta(beta_mid, i_f_est.abs(), comp.temp_c, &prof);
+                        let alpha_f = beta_eff / (beta_eff + 1.0);
+                        let alpha_r = 0.5;
 
                         let nb = net_for(netlist, comp.id, PinId(1));
                         let nc = net_for(netlist, comp.id, PinId(2));
                         let ne = net_for(netlist, comp.id, PinId(3));
 
-                        // B-E base diode fraction (1 - alpha_f) * I_F
-                        let g_be = (1.0 - alpha_f) * gf;
+                        // B-E base diode fraction (1 - alpha_f) * I_F + optional Darlington bleeder
+                        let g_shunt = prof
+                            .r_be_shunt_ohms
+                            .filter(|r| *r > 1.0)
+                            .map_or(0.0, |r| 1.0 / r);
+                        let g_be = (1.0 - alpha_f) * gf + g_shunt;
                         let i_be_eq = sign * (1.0 - alpha_f) * if_eq;
                         stamp_conductance(ws, n, &net_to_var, nb, ne, g_be);
                         stamp_current_source(ws, &net_to_var, nb, ne, i_be_eq);
@@ -844,57 +905,68 @@ pub fn solve_mna_nonlinear(
                         stamp_conductance(ws, n, &net_to_var, nb, nc, g_bc);
                         stamp_current_source(ws, &net_to_var, nb, nc, i_bc_eq);
 
-                        // Forward transconductance: alpha_f * I_F from C to E (for NPN) controlled by (B, E)
+                        // Forward transconductance + Early output conductance (V_AF)
+                        let g_early = (alpha_f * i_f_est.max(0.0) / prof.early_v_af.max(20.0))
+                            .clamp(0.0, 0.25);
                         stamp_vccs(ws, n, &net_to_var, nc, ne, nb, ne, alpha_f * gf);
                         stamp_current_source(ws, &net_to_var, nc, ne, sign * alpha_f * if_eq);
+                        if g_early > 0.0 {
+                            stamp_conductance(ws, n, &net_to_var, nc, ne, g_early);
+                        }
 
                         // Reverse transconductance: alpha_r * I_R from E to C controlled by (B, C)
                         stamp_vccs(ws, n, &net_to_var, ne, nc, nb, nc, alpha_r * gr);
                         stamp_current_source(ws, &net_to_var, ne, nc, sign * alpha_r * ir_eq);
                     }
-                    ElectricalModelKind::Mosfet { .. } => {
-                        let v_th = comp.param("v_th").unwrap_or(2.0).clamp(0.3, 12.0);
-                        let rds_on = comp.param("rds_on").unwrap_or(0.08).max(1e-3);
-                        let k_n = 1.0 / (rds_on * 3.0);
+                    ElectricalModelKind::Mosfet { is_n_channel } => {
+                        let (_, _, prof) = resolved_mosfet_variant(comp, is_n_channel);
+                        let pol = if is_n_channel { 1.0 } else { -1.0 };
 
                         let ng = net_for(netlist, comp.id, PinId(1));
                         let nd = net_for(netlist, comp.id, PinId(2));
                         let ns = net_for(netlist, comp.id, PinId(3));
 
-                        // High-Z gate insulation leakage
+                        // High-Z gate oxide insulation + optional transient C_iss companion across G-S
                         stamp_conductance(ws, n, &net_to_var, ng, ns, 1e-9);
                         stamp_conductance(ws, n, &net_to_var, ng, nd, 1e-9);
+                        if let Some(&(g_ciss, i_ciss_hist)) =
+                            reactive.and_then(|r| r.mos_cap_stamps.get(&comp.id))
+                        {
+                            stamp_conductance(ws, n, &net_to_var, ng, ns, g_ciss);
+                            stamp_current_source(ws, &net_to_var, ng, ns, i_ciss_hist);
+                        }
 
-                        let vgs = mos_vgs[&comp.id];
-                        let vds = mos_vds[&comp.id];
+                        let vgs_raw = mos_vgs[&comp.id];
+                        let vds_raw = mos_vds[&comp.id];
+                        let vgs = pol * vgs_raw;
+                        let vds = pol * vds_raw;
 
+                        let vt = diode_thermal_voltage_v(comp.temp_c);
                         if vds < 0.0 {
-                            // Intrinsic body diode S -> D
-                            let vt = diode_thermal_voltage_v(comp.temp_c);
-                            let (g_bd, i_bd) = linearize_diode(-vds, 0.7, 0.01, 0.5, None, vt);
-                            stamp_conductance(ws, n, &net_to_var, ns, nd, g_bd);
-                            stamp_current_source(ws, &net_to_var, ns, nd, i_bd);
-                        } else if vgs <= v_th {
-                            stamp_conductance(ws, n, &net_to_var, nd, ns, 1e-9);
+                            // Intrinsic body diode: S -> D (N-ch) or D -> S (P-ch)
+                            let vf_bd = effective_vf_at_temp(
+                                prof.body_diode_vf,
+                                comp.temp_c,
+                                Some(-0.002),
+                            );
+                            let (g_bd, i_bd) =
+                                linearize_diode(-vds, vf_bd, 0.1, 0.15, None, vt);
+                            let (anode, cathode) = if is_n_channel { (ns, nd) } else { (nd, ns) };
+                            stamp_conductance(ws, n, &net_to_var, anode, cathode, g_bd);
+                            stamp_current_source(ws, &net_to_var, anode, cathode, i_bd);
                         } else {
-                            let v_ov = vgs - v_th;
-                            let (i_ds, g_ds, g_m) = if vds < v_ov {
-                                (
-                                    k_n * (v_ov * vds - 0.5 * vds * vds) + 1e-9 * vds,
-                                    (k_n * (v_ov - vds)).max(1e-9),
-                                    k_n * vds,
-                                )
-                            } else {
-                                (
-                                    0.5 * k_n * v_ov * v_ov * (1.0 + 0.02 * vds) + 1e-9 * vds,
-                                    0.5 * k_n * v_ov * v_ov * 0.02 + 1e-9,
-                                    k_n * v_ov * (1.0 + 0.02 * vds),
-                                )
-                            };
-                            let i_eq = g_ds * vds + g_m * vgs - i_ds;
+                            let (i_ch, g_ds, g_m) = eval_mosfet_channel_and_jac(
+                                vgs,
+                                vds,
+                                comp,
+                                &prof,
+                                vt,
+                            );
+                            let i_ds_raw = pol * i_ch;
+                            let i_eq_raw = g_ds * vds_raw + g_m * vgs_raw - i_ds_raw;
                             stamp_conductance(ws, n, &net_to_var, nd, ns, g_ds);
                             stamp_vccs(ws, n, &net_to_var, nd, ns, ng, ns, g_m);
-                            stamp_current_source(ws, &net_to_var, nd, ns, i_eq);
+                            stamp_current_source(ws, &net_to_var, nd, ns, i_eq_raw);
                         }
                     }
                     ElectricalModelKind::OpAmp => {
@@ -1543,8 +1615,9 @@ pub fn solve_mna_nonlinear(
                         let vbe_old = bjt_vbe[&comp.id];
                         let vbc_old = bjt_vbc[&comp.id];
                         let vt = diode_thermal_voltage_v(comp.temp_c);
+                        let is_darl = resolved_bjt_variant(comp, is_npn).2.is_darlington;
 
-                        let vbe_lim = pnjlim(vbe_new, vbe_old, vt);
+                        let vbe_lim = pnjlim(vbe_new, vbe_old, if is_darl { 2.0 * vt } else { vt });
                         let vbc_lim = pnjlim(vbc_new, vbc_old, vt);
                         max_vd_delta = max_vd_delta
                             .max((vbe_new - vbe_old).abs())
@@ -1868,6 +1941,7 @@ pub fn solve_mna_nonlinear(
     let mut timer555_next_q = HashMap::new();
     let mut xfmr_next_im = HashMap::new();
     let mut uno_telemetry = HashMap::new();
+    let mut transistor_telemetry = HashMap::new();
     let mut total_power_watts = 0.0;
 
     for comp in topology.components() {
@@ -2319,29 +2393,119 @@ pub fn solve_mna_nonlinear(
                 }
             }
             ElectricalModelKind::Bjt { is_npn } => {
+                let (part_number, package_name, prof) = resolved_bjt_variant(comp, is_npn);
                 let sign = if is_npn { 1.0 } else { -1.0 };
                 let v3 = net_for(netlist, comp.id, PinId(3))
                     .and_then(|nid| node_voltages.get(&nid).copied())
                     .unwrap_or(0.0);
-                let beta = comp.param("beta").unwrap_or(120.0).clamp(10.0, 800.0);
-                let alpha_f = beta / (beta + 1.0);
-                let vf_tc = def.datasheet.thermal.and_then(|th| th.vf_tempco_v_per_c);
-                let v_be_nom = effective_vf_at_temp(0.68, comp.temp_c, vf_tc);
+                let beta_mid = comp
+                    .param("beta")
+                    .unwrap_or(prof.beta_nom)
+                    .clamp(5.0, 10_000.0);
+                let vf_tc = if prof.is_darlington { -0.004 } else { -0.002 };
+                let v_be_nom = effective_vf_at_temp(prof.v_be_on_nom, comp.temp_c, Some(vf_tc));
+                let v_bc_nom = effective_vf_at_temp(prof.v_bc_on_nom, comp.temp_c, Some(-0.002));
+                let i_cal = if prof.is_darlington { 0.1 } else { 1e-2 };
                 let vt = diode_thermal_voltage_v(comp.temp_c);
-                let v_be = sign * (v1 - v3);
-                let v_bc = sign * (v1 - v2);
-                let i_f = eval_diode_current(v_be, v_be_nom, 1e-3, 2.0, None, vt);
-                let i_r = eval_diode_current(v_bc, v_be_nom, 1e-3, 2.0, None, vt);
-                let i_c = sign * (alpha_f * i_f - i_r);
-                let v_ce = v2 - v3;
-                let p = (v_ce * i_c).max(0.0);
+
+                let v_be_norm = sign * (v1 - v3);
+                let v_bc_norm = sign * (v1 - v2);
+                let v_ce_raw = v2 - v3;
+                let v_ce_norm = sign * v_ce_raw;
+
+                let i_f = eval_diode_current(v_be_norm, v_be_nom, i_cal, prof.r_be_series, None, vt);
+                let i_r = eval_diode_current(
+                    v_bc_norm,
+                    v_bc_nom,
+                    1e-2,
+                    prof.r_be_series.max(1.0),
+                    None,
+                    vt,
+                );
+                let beta_eff = bjt_effective_beta(beta_mid, i_f.abs(), comp.temp_c, &prof);
+                let alpha_f = beta_eff / (beta_eff + 1.0);
+                let alpha_r = 0.5;
+                let g_shunt = prof
+                    .r_be_shunt_ohms
+                    .filter(|r| *r > 1.0)
+                    .map_or(0.0, |r| 1.0 / r);
+                let g_early =
+                    (alpha_f * i_f.max(0.0) / prof.early_v_af.max(20.0)).clamp(0.0, 0.25);
+
+                let i_b = sign * ((1.0 - alpha_f) * i_f + (1.0 - alpha_r) * i_r)
+                    + g_shunt * (v1 - v3);
+                let i_c = sign * (alpha_f * i_f - i_r) + g_early * v_ce_raw;
+                let p = (v_ce_raw * i_c + (v1 - v3) * i_b).max(0.0);
                 total_power_watts += p;
+
+                let ratings = component_ratings_for_variant(
+                    def.electrical.model,
+                    comp.def_id,
+                    comp.variant_index,
+                    comp.size_scale,
+                    &comp.params,
+                    def.electrical.max_power_watts,
+                );
+                let max_i = ratings.and_then(|r| r.max_current).unwrap_or(0.6);
+                let max_p = ratings.and_then(|r| r.max_power_watts).unwrap_or(0.625);
+
+                let fault_tag = if (-v_be_norm) > prof.v_ebo_max {
+                    Some("V_EB > V_EBO Breakdown")
+                } else if (-v_bc_norm) > prof.v_cbo_max {
+                    Some("V_CB > V_CBO Breakdown")
+                } else if v_ce_norm.abs() > prof.v_ceo_max {
+                    Some("|V_CE| > V_CEO Breakdown")
+                } else if i_c.abs() > max_i {
+                    Some("I_C > I_C(max)")
+                } else {
+                    None
+                };
+
+                let be_thresh = if prof.is_darlington { 0.85 } else { 0.42 };
+                let region = if v_be_norm < be_thresh && i_c.abs() < 1e-4 {
+                    "Cutoff"
+                } else if v_bc_norm > 0.30 && v_be_norm >= be_thresh {
+                    "Saturation"
+                } else if v_be_norm < 0.30 && v_bc_norm > 0.42 {
+                    "Reverse Active"
+                } else {
+                    "Forward Active"
+                };
+
+                let i_b_abs = i_b.abs().max(1e-12);
+                let hfe_actual = if i_c.abs() > 1e-9 {
+                    (i_c.abs() / i_b_abs).min(20_000.0)
+                } else {
+                    beta_eff
+                };
+
+                transistor_telemetry.insert(
+                    comp.id,
+                    TransistorTelemetry {
+                        part_number,
+                        package_name,
+                        region,
+                        is_bjt: true,
+                        is_darlington: prof.is_darlington,
+                        is_positive_polarity: is_npn,
+                        v_1_3: v_be_norm,
+                        v_2_3: v_ce_norm,
+                        v_1_2: v_bc_norm,
+                        i_ctrl_amps: sign * i_b,
+                        i_main_amps: sign * i_c,
+                        effective_gain_or_rds: hfe_actual,
+                        r_theta_ja_c_per_w: prof.r_theta_ja_c_per_w,
+                        t_junction_max_c: prof.t_junction_max_c,
+                        fault_tag,
+                    },
+                );
+
                 ComponentDcReading {
-                    voltage_drop: v_ce,
+                    voltage_drop: v_ce_raw,
                     current_amps: i_c,
                     power_watts: p,
                     led_brightness: 0.0,
-                    over_current_limit: p > 0.625,
+                    over_current_limit: fault_tag.is_some() || p > max_p,
                     current_limited: false,
                     motor_speed: 0.0,
                     motor_rpm: 0.0,
@@ -2349,40 +2513,108 @@ pub fn solve_mna_nonlinear(
                     reg_status: None,
                 }
             }
-            ElectricalModelKind::Mosfet { .. } => {
+            ElectricalModelKind::Mosfet { is_n_channel } => {
+                let (part_number, package_name, prof) = resolved_mosfet_variant(comp, is_n_channel);
+                let pol = if is_n_channel { 1.0 } else { -1.0 };
                 let v3 = net_for(netlist, comp.id, PinId(3))
                     .and_then(|nid| node_voltages.get(&nid).copied())
                     .unwrap_or(0.0);
-                let v_th = comp.param("v_th").unwrap_or(2.0).clamp(0.3, 12.0);
-                let rds_on = comp.param("rds_on").unwrap_or(0.08).max(1e-3);
-                let k_n = 1.0 / (rds_on * 3.0);
-                let vgs = v1 - v3;
-                let vds = v2 - v3;
-                let i_ds = if vds < 0.0 {
-                    let vt = diode_thermal_voltage_v(comp.temp_c);
-                    -eval_diode_current(-vds, 0.7, 0.01, 0.5, None, vt)
-                } else if vgs <= v_th {
-                    1e-9 * vds
+                let vgs_raw = v1 - v3;
+                let vds_raw = v2 - v3;
+                let vgd_raw = v1 - v2;
+                let vgs = pol * vgs_raw;
+                let vds = pol * vds_raw;
+                let vt = diode_thermal_voltage_v(comp.temp_c);
+
+                let (i_ds_raw, region) = if vds < 0.0 {
+                    let vf_bd =
+                        effective_vf_at_temp(prof.body_diode_vf, comp.temp_c, Some(-0.002));
+                    let i_bd = eval_diode_current(-vds, vf_bd, 0.1, 0.15, None, vt);
+                    let signed = if is_n_channel { -i_bd } else { i_bd };
+                    (signed, if i_bd > 1e-4 { "Body Diode" } else { "Cutoff (Rev)" })
                 } else {
-                    let v_ov = vgs - v_th;
-                    if vds < v_ov {
-                        k_n * (v_ov * vds - 0.5 * vds * vds)
+                    let (i_ch, _, _) = eval_mosfet_channel_and_jac(vgs, vds, comp, &prof, vt);
+                    let v_th_eff = mosfet_effective_vth(comp, &prof);
+                    let reg = if vgs <= v_th_eff - 0.15 && i_ch < 1e-4 {
+                        "Cutoff"
+                    } else if vgs < v_th_eff + 0.08 {
+                        "Subthreshold"
+                    } else if vds < (vgs - v_th_eff) {
+                        "Triode (Ohmic)"
                     } else {
-                        0.5 * k_n * v_ov * v_ov * (1.0 + 0.02 * vds)
-                    }
+                        "Saturation"
+                    };
+                    (pol * i_ch, reg)
                 };
-                let p = (vds * i_ds).max(0.0);
+
+                let mut i_gate = 1e-9 * vgs_raw + 1e-9 * vgd_raw;
+                if let Some(&(g_ciss, i_ciss_hist)) =
+                    reactive.and_then(|r| r.mos_cap_stamps.get(&comp.id))
+                {
+                    i_gate += g_ciss * vgs_raw - i_ciss_hist;
+                }
+
+                let p = (vds_raw * i_ds_raw).max(0.0);
                 total_power_watts += p;
+
+                let ratings = component_ratings_for_variant(
+                    def.electrical.model,
+                    comp.def_id,
+                    comp.variant_index,
+                    comp.size_scale,
+                    &comp.params,
+                    def.electrical.max_power_watts,
+                );
+                let max_i = ratings.and_then(|r| r.max_current).unwrap_or(5.0);
+                let max_p = ratings.and_then(|r| r.max_power_watts).unwrap_or(2.0);
+
+                let fault_tag = if vgs_raw.abs() > prof.v_gs_max {
+                    Some("|V_GS| > V_GS(max) Oxide Breakdown")
+                } else if vds_raw.abs() > prof.v_dss_max {
+                    Some("|V_DS| > V_DSS Breakdown")
+                } else if i_ds_raw.abs() > max_i {
+                    Some("|I_D| > I_D(max)")
+                } else {
+                    None
+                };
+
+                let rds_eff = if i_ds_raw.abs() > 1e-6 && vds > 0.0 {
+                    (vds / i_ds_raw.abs()).min(1e9)
+                } else {
+                    1e9
+                };
+
+                transistor_telemetry.insert(
+                    comp.id,
+                    TransistorTelemetry {
+                        part_number,
+                        package_name,
+                        region,
+                        is_bjt: false,
+                        is_darlington: false,
+                        is_positive_polarity: is_n_channel,
+                        v_1_3: vgs,
+                        v_2_3: vds,
+                        v_1_2: pol * vgd_raw,
+                        i_ctrl_amps: i_gate,
+                        i_main_amps: pol * i_ds_raw,
+                        effective_gain_or_rds: rds_eff,
+                        r_theta_ja_c_per_w: prof.r_theta_ja_c_per_w,
+                        t_junction_max_c: prof.t_junction_max_c,
+                        fault_tag,
+                    },
+                );
+
                 ComponentDcReading {
-                    voltage_drop: vds,
-                    current_amps: i_ds,
+                    voltage_drop: vds_raw,
+                    current_amps: i_ds_raw,
                     power_watts: p,
                     led_brightness: 0.0,
-                    over_current_limit: p > 2.0,
+                    over_current_limit: fault_tag.is_some() || p > max_p,
                     current_limited: false,
                     motor_speed: 0.0,
                     motor_rpm: 0.0,
-                    logic_high: vgs > v_th && i_ds.abs() > 1e-4,
+                    logic_high: vgs > mosfet_effective_vth(comp, &prof) && i_ds_raw.abs() > 1e-4,
                     reg_status: None,
                 }
             }
@@ -3101,6 +3333,7 @@ pub fn solve_mna_nonlinear(
         timer555_next_q,
         uno_telemetry,
         xfmr_next_im,
+        transistor_telemetry,
     })
 }
 
@@ -4309,6 +4542,148 @@ fn eval_lm2596_buck(
 fn i_pos_is_dcm(i_l_pos: f64, delta_i_l: f64) -> bool {
     i_l_pos < 0.5 * delta_i_l
 }
+
+fn resolved_bjt_variant(
+    comp: &ComponentInstance,
+    is_npn: bool,
+) -> (
+    &'static str,
+    &'static str,
+    crate::core::variants::BjtVariantProfile,
+) {
+    if let Some(v) = crate::core::variants::resolve_variant(
+        comp.def_id,
+        comp.variant_index,
+        comp.size_scale,
+    ) {
+        if let Some(bp) = v.bjt_profile {
+            return (v.part_number.unwrap_or(v.code), v.package_name, bp);
+        }
+    }
+    let fallback = if is_npn {
+        &crate::core::variants::BJT_NPN_VARIANTS[0]
+    } else {
+        &crate::core::variants::BJT_PNP_VARIANTS[0]
+    };
+    (
+        fallback.part_number.unwrap_or(fallback.code),
+        fallback.package_name,
+        fallback
+            .bjt_profile
+            .expect("default BJT variant has profile"),
+    )
+}
+
+fn bjt_effective_beta(
+    beta_mid: f64,
+    ic_abs: f64,
+    temp_c: f64,
+    prof: &crate::core::variants::BjtVariantProfile,
+) -> f64 {
+    let ic = ic_abs.max(1e-8);
+    let curve = |i: f64| {
+        let low = 1.0 / (1.0 + (prof.ic_low_corner_a / i).powf(0.45));
+        let high = 1.0 / (1.0 + i / prof.ic_knee_high_a.max(1e-3));
+        low * high
+    };
+    let ic_mid = (prof.ic_low_corner_a * prof.ic_knee_high_a)
+        .sqrt()
+        .max(1e-4);
+    let norm = curve(ic_mid).max(0.1);
+    let temp_factor = (1.0 + 0.0045 * (temp_c - 25.0)).clamp(0.45, 1.85);
+    (beta_mid * (curve(ic) / norm) * temp_factor).clamp(5.0, 10_000.0)
+}
+
+fn resolved_mosfet_variant(
+    comp: &ComponentInstance,
+    is_n_channel: bool,
+) -> (
+    &'static str,
+    &'static str,
+    crate::core::variants::MosfetVariantProfile,
+) {
+    if let Some(v) = crate::core::variants::resolve_variant(
+        comp.def_id,
+        comp.variant_index,
+        comp.size_scale,
+    ) {
+        if let Some(mp) = v.mosfet_profile {
+            return (v.part_number.unwrap_or(v.code), v.package_name, mp);
+        }
+    }
+    let fallback = if is_n_channel {
+        &crate::core::variants::MOSFET_N_VARIANTS[0]
+    } else {
+        &crate::core::variants::MOSFET_P_VARIANTS[0]
+    };
+    (
+        fallback.part_number.unwrap_or(fallback.code),
+        fallback.package_name,
+        fallback
+            .mosfet_profile
+            .expect("default MOSFET variant has profile"),
+    )
+}
+
+fn mosfet_effective_vth(
+    comp: &ComponentInstance,
+    prof: &crate::core::variants::MosfetVariantProfile,
+) -> f64 {
+    let v_th_nom = comp
+        .param("v_th")
+        .unwrap_or(prof.v_th_typ)
+        .abs()
+        .clamp(0.3, 12.0);
+    (v_th_nom - 0.003 * (comp.temp_c - 25.0)).max(0.25)
+}
+
+fn eval_mosfet_channel_and_jac(
+    vgs: f64,
+    vds: f64,
+    comp: &ComponentInstance,
+    prof: &crate::core::variants::MosfetVariantProfile,
+    vt: f64,
+) -> (f64, f64, f64) {
+    let v_th_nom = comp
+        .param("v_th")
+        .unwrap_or(prof.v_th_typ)
+        .abs()
+        .clamp(0.3, 12.0);
+    let v_th = mosfet_effective_vth(comp, prof);
+    let rds_nom = comp.param("rds_on").unwrap_or(prof.rds_on_nom).max(1e-3);
+    let rds_temp = rds_nom * (1.0 + prof.rds_temp_coeff_per_c * (comp.temp_c - 25.0)).max(0.5);
+    let v_ov_test = (prof.v_gs_test_v - v_th_nom).max(0.8);
+    let k_p = 1.0 / (rds_temp * v_ov_test);
+
+    let v_sub = (1.8 * vt).clamp(0.035, 0.09);
+    let u = (vgs - v_th) / v_sub;
+    let (v_ov, d_ov_dvgs) = if u > 30.0 {
+        (vgs - v_th, 1.0)
+    } else if u < -30.0 {
+        let eu = u.exp();
+        (v_sub * eu, eu)
+    } else {
+        let eu = u.exp();
+        (v_sub * (1.0 + eu).ln(), eu / (1.0 + eu))
+    };
+
+    let lambda = 0.02;
+    let mod_vds = 1.0 + lambda * vds;
+    if vds < v_ov {
+        let quad = v_ov * vds - 0.5 * vds * vds;
+        let i_ch = k_p * quad * mod_vds + 1e-9 * vds;
+        let g_ds = (k_p * ((v_ov - vds) * mod_vds + lambda * quad) + 1e-9).max(1e-9);
+        let g_m = (d_ov_dvgs * k_p * vds * mod_vds).max(0.0);
+        (i_ch, g_ds, g_m)
+    } else {
+        let i_sat = 0.5 * k_p * v_ov * v_ov;
+        let i_ch = i_sat * mod_vds + 1e-9 * vds;
+        let g_ds = (i_sat * lambda + 1e-9).max(1e-9);
+        let g_m = (d_ov_dvgs * k_p * v_ov * mod_vds).max(0.0);
+        (i_ch, g_ds, g_m)
+    }
+}
+
 
 
 

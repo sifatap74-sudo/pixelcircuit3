@@ -3,9 +3,9 @@ use pixelcircuit::core::datasheet::{
     derated_max_power_watts, McuGpioDriver, ThermalProvenance, ThermalRatings,
 };
 use pixelcircuit::core::electrical::{
-    clamp_size_scale, compute_component_stress_thermal_for_variant, effective_thermal_ratings,
-    format_engineering, size_scale_bounds, ElectricalModelKind, ParamUnit, SimSupportLevel,
-    StressLevel, TransducerKind,
+    clamp_size_scale, compute_component_stress_thermal_for_variant,
+    effective_thermal_ratings_for_variant, format_engineering, size_scale_bounds,
+    ElectricalModelKind, ParamUnit, SimSupportLevel, StressLevel, TransducerKind,
 };
 use pixelcircuit::core::topology::{TerminalRef, WireColor};
 use pixelcircuit::core::variants::{
@@ -755,14 +755,14 @@ fn render_component_inspector(
         y + 28,
         frame,
     )?;
+    let resolved_var = resolve_variant(comp.def_id, comp.variant_index, comp.size_scale);
     let status_line = if comp.damaged {
         "FAILED (Burned Out / Open)".to_string()
     } else {
-        format!(
-            "{} | {}",
-            def.datasheet.fidelity.short_label(),
-            def.datasheet.identity.part_number
-        )
+        let part_num = resolved_var
+            .and_then(|v| v.part_number)
+            .unwrap_or(def.datasheet.identity.part_number);
+        format!("{} | {}", def.datasheet.fidelity.short_label(), part_num)
     };
     text_cache.draw(
         canvas,
@@ -1175,10 +1175,18 @@ fn render_component_inspector(
             .last_solution
             .as_ref()
             .and_then(|s| s.component_readings.get(&comp.id));
+        let semi_telem = state
+            .transient
+            .last_solution
+            .as_ref()
+            .and_then(|s| s.transistor_telemetry.get(&comp.id));
         let ambient = state.topology.ambient_temp_c();
         let eff_th = def.datasheet.thermal.as_ref().map(|th| {
-            effective_thermal_ratings(
+            effective_thermal_ratings_for_variant(
                 def.electrical.model,
+                comp.def_id,
+                comp.variant_index,
+                comp.size_scale,
                 &comp.params,
                 def.electrical.max_power_watts,
                 th,
@@ -1231,6 +1239,7 @@ fn render_component_inspector(
         let reg_telem = reading.and_then(|r| r.reg_status);
 
         if reading.is_some()
+            || semi_telem.is_some()
             || stress.is_some()
             || comp.damaged
             || comp.damage > 0.0
@@ -1262,6 +1271,12 @@ fn render_component_inspector(
             if is_motor || has_optical_ldr || has_motion_sensor {
                 card_h += 16;
             }
+            if let Some(tt) = semi_telem {
+                card_h += 32;
+                if tt.fault_tag.is_some() {
+                    card_h += 16;
+                }
+            }
             if let Some(rs) = reg_telem {
                 card_h += if rs.is_switching { 48 } else { 16 };
                 if rs.cap_issue.is_some() {
@@ -1278,7 +1293,7 @@ fn render_component_inspector(
                 card_h += 28;
             }
 
-            let border_col = if comp.damaged {
+            let border_col = if comp.damaged || semi_telem.is_some_and(|t| t.fault_tag.is_some()) {
                 ACCENT_RED
             } else if let Some(ref st) = stress {
                 match st.level {
@@ -1441,6 +1456,57 @@ fn render_component_inspector(
                             10,
                             ACCENT_AMBER,
                             &format!("Cap: {issue}"),
+                            x + 8,
+                            cy,
+                            frame,
+                        )?;
+                        cy += 16;
+                    }
+                }
+                if let Some(tt) = semi_telem {
+                    let (line_a, line_b) = if tt.is_bjt {
+                        (
+                            format!(
+                                "{} | Vbe:{:.2}V Vce:{:.2}V",
+                                tt.region, tt.v_1_3, tt.v_2_3
+                            ),
+                            format!(
+                                "Ib:{} Ic:{} hFE:{:.0}",
+                                format_engineering(tt.i_ctrl_amps, ParamUnit::Amps),
+                                format_engineering(tt.i_main_amps, ParamUnit::Amps),
+                                tt.effective_gain_or_rds
+                            ),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "{} | Vgs:{:.2}V Vds:{:.2}V",
+                                tt.region, tt.v_1_3, tt.v_2_3
+                            ),
+                            format!(
+                                "Id:{} | Rds:{}",
+                                format_engineering(tt.i_main_amps, ParamUnit::Amps),
+                                format_engineering(tt.effective_gain_or_rds, ParamUnit::Ohms)
+                            ),
+                        )
+                    };
+                    let reg_col = if tt.fault_tag.is_some() {
+                        ACCENT_RED
+                    } else {
+                        ACCENT_CYAN
+                    };
+                    text_cache.draw(canvas, fonts, FontRole::MonoBold, 10, reg_col, &line_a, x + 8, cy, frame)?;
+                    cy += 16;
+                    text_cache.draw(canvas, fonts, FontRole::MonoRegular, 10, TEXT_PRIMARY, &line_b, x + 8, cy, frame)?;
+                    cy += 16;
+                    if let Some(ft) = tt.fault_tag {
+                        text_cache.draw(
+                            canvas,
+                            fonts,
+                            FontRole::MonoBold,
+                            10,
+                            ACCENT_RED,
+                            &format!("FAULT: {ft}"),
                             x + 8,
                             cy,
                             frame,
@@ -2136,6 +2202,36 @@ fn render_component_inspector(
             }
         }
         InspectorTab::Pinout => {
+            if let Some(v) = resolved_var {
+                if let Some(pkg) = v.semi_pkg {
+                    let pkg_r = Rect::new(x, y, inner_w, 36);
+                    theme::draw_panel_frame(canvas, pkg_r, BG_INPUT, ACCENT_BLUE)?;
+                    let p_name = v.part_number.unwrap_or(v.code);
+                    text_cache.draw(
+                        canvas,
+                        fonts,
+                        FontRole::MonoBold,
+                        10,
+                        ACCENT_CYAN,
+                        &format!("Pkg: {} ({})", pkg.short_name(), p_name),
+                        pkg_r.x() + 8,
+                        pkg_r.y() + 4,
+                        frame,
+                    )?;
+                    text_cache.draw(
+                        canvas,
+                        fonts,
+                        FontRole::UiRegular,
+                        10,
+                        TEXT_SECONDARY,
+                        pkg.pinout_orientation_hint(),
+                        pkg_r.x() + 8,
+                        pkg_r.y() + 19,
+                        frame,
+                    )?;
+                    y += 42;
+                }
+            }
             let resolved_pins = resolve_component_footprint(
                 comp.def_id,
                 def.footprint,

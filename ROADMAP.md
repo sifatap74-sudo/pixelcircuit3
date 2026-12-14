@@ -1,6 +1,6 @@
 # PixelCircuit — Development Roadmap
 
-> Audited directly against `src/` and all 21 test suites in `tests/` (106 total tests: 97 integration + 9 unit). Note: `README.md` is stale and does not reflect several completed milestones below.
+> Audited directly against `src/` and all 22 test suites in `tests/` (111 total tests: 102 integration + 9 unit). Note: `README.md` is stale and does not reflect several completed milestones below.
 
 ---
 
@@ -21,8 +21,8 @@
   - Project save/load (`format: "pixelcircuit-project"`, `version: 1`) preserving breadboards, components, thermal/damage state, wires, junctions, `ambient_temp_c`, and Uno `mcu_programs`.
 
 ### Electrical, Thermal & Power Simulation Engine
-- **Linear & Nonlinear DC MNA Solver** (`src/sim/linear.rs`, `src/sim/dc.rs`, `tests/dc_solver_tests.rs`, `tests/refinements_tests.rs`, `tests/upgrade_tests.rs`):
-  - Gaussian elimination with partial pivoting, Newton-Raphson + `pnjlim` damping for Diodes, Schottky, Zeners, LEDs, NPN/PNP BJTs, and N-MOSFETs, plus CV/CC Lab Bench Power Supply foldback.
+- **Linear & Nonlinear DC MNA Solver** (`src/sim/linear.rs`, `src/sim/dc.rs`, `tests/dc_solver_tests.rs`, `tests/refinements_tests.rs`, `tests/upgrade_tests.rs`, `tests/transistor_mosfet_tests.rs`):
+  - Gaussian elimination with partial pivoting, Newton-Raphson + `pnjlim` damping for Diodes, Schottky, Zeners, LEDs, datasheet-specific NPN/PNP BJTs & Darlingtons ($I_C$/$T_j$-dependent $h_{FE}$, Early $V_{AF}$, `8.12 kOhm` bleeder), and N/P-channel MOSFETs ($R_{DS(on)}(T)$, body diodes, $C_{iss}$ gate charging, breakdown telemetry), plus CV/CC Lab Bench Power Supply foldback.
   - Built-in Voltmeter, Ammeter, Oscilloscope Probe, and draggable Floating Multimeter (`V DC`, `V AC`, `A`, and power-off `Ohm` measurement).
 - **Automatic Multi-Island Ground Reference** (`src/core/netlist.rs`, `tests/auto_ground_tests.rs`):
   - Connected circuit island detection (`CircuitIsland`) with automatic per-island mathematical `0 V` reference selection (`GroundRef` priority -> PSU COM -> source negative -> deterministic fallback) without creating false physical shorts.
@@ -36,11 +36,11 @@
 - **Brushed DC Motor Behavioral Model** (`src/core/catalog.rs`, `src/sim/dc.rs`, `tests/dc_motor_tests.rs`):
   - Armature resistance + speed-proportional back-EMF + thermal winding heating and animated shaft rotation.
 
-- **Component Variant Library & Expanded Breadboards** (`src/core/variants.rs`, `src/core/breadboard.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`):
-  - Package/value variants for resistors, LEDs, capacitors, inductors, diodes, BJTs, MOSFETs, switches, motors, transformers, and motion/optical sensors syncing real datasheet ratings, footprints, and persisted `variant_idx`.
+- **Component Variant Library & Expanded Breadboards** (`src/core/variants.rs`, `src/core/breadboard.rs`, `tests/variants_tests.rs`, `tests/breadboard_tests.rs`, `tests/transistor_mosfet_tests.rs`):
+  - Package/value variants for resistors, LEDs, capacitors, inductors, diodes, BJTs (`PN2222A`, `BC547B`, `BC548B`, `2N3904`, `2N2222A TO-18`, `BD139`, `TIP31C`, `TIP120`, `MMBT2222A`, `2N3906`, `BC557B`, `BC558B`, `2N2907A TO-18`, `BD140`, `TIP32C`, `TIP125`), N/P-channel MOSFETs (`IRLZ44N`, `IRFZ44N`, `2N7000`, `BS170`, `IRFP260N`, `2N7002`, `BS250`, `IRF9540N`), switches, motors, transformers, and optical/motion sensors syncing real datasheet ratings, package pinouts, footprints, and persisted `variant_idx`.
   - 11 breadboard geometries (`170` to `3220` tie-points) with trench isolation and split/continuous power rails.
 - **Procedural 3D-Shaded Hardware Sprites & Interactive Workbench Controls** (`src/render/sprites.rs`, `src/ui/controls.rs`, `src/main.rs`):
-  - Physical cylinder/dome/toroid shaders across the catalog, rotating live potentiometer wiper shaft, floating terminal-first hover & tooltips, overlapping component picker menu, inspector continuous sliders, live momentary pushbutton, and mouse-wheel/arrow potentiometer adjustment.
+  - Physical cylinder/dome/toroid shaders plus distinct semiconductor packages (`TO-92` D-shape, `TO-18` metal can, `TO-126`, `TO-220`, `TO-247`, `SOT-23`), rotating live potentiometer wiper shaft, floating terminal-first hover & tooltips, overlapping component picker menu, inspector continuous sliders, live TransistorTelemetry/pinout diagnostics, live momentary pushbutton, and mouse-wheel/arrow potentiometer adjustment.
 - **Coupled Transformers, Optical Ray Field & Motion Sensors** (`src/sim/optics.rs`, `src/sim/dc.rs`, `src/sim/transient.rs`, `tests/optics_motion_transformer_tests.rs`):
   - Galvanically isolated step-down, 1:1 isolation, and step-up `Transformer` model with winding resistance, magnetizing saturation (`I_m`), DC collapse, and VA overload protection.
   - 2D ray-occluded illuminance coupling from LEDs to `ldr_sensor` and differential physics for `motion_optical` (`FC-51`) vs `motion_pir` (`HC-SR501`).

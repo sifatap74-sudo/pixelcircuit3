@@ -8,9 +8,79 @@
 use crate::core::breadboard::BreadboardKind;
 use crate::core::coord::{GridPos, GridSize};
 use crate::core::geometry::{
-    GridBoundsF, PhysicalDimensionsMm, PhysicalFootprint, PinGeometry, ResolvedFootprint,
+    GridBoundsF, PhysicalDimensionsMm, PhysicalFootprint, PinGeometry, PinId, ResolvedFootprint,
     GRID_PITCH_MM,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SemiconductorPackage {
+    To92,
+    To18,
+    To126,
+    To220,
+    To247,
+    Sot23,
+}
+
+impl SemiconductorPackage {
+    pub const fn short_name(self) -> &'static str {
+        match self {
+            Self::To92 => "TO-92",
+            Self::To18 => "TO-18",
+            Self::To126 => "TO-126",
+            Self::To220 => "TO-220",
+            Self::To247 => "TO-247",
+            Self::Sot23 => "SOT-23",
+        }
+    }
+
+    pub const fn pinout_orientation_hint(self) -> &'static str {
+        match self {
+            Self::To92 => "Flat face forward, leads down (Left->Right)",
+            Self::To18 => "Metal can tab near Pin 1 (Triangle E-B-C)",
+            Self::To126 => "Marked face forward, leads down (Left->Right)",
+            Self::To220 | Self::To247 => "Front mold facing forward, tab back, leads down",
+            Self::Sot23 => "Top view SMD gull-wing (1-2 bottom, 3 top; 2.54mm breakout)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BjtVariantProfile {
+    pub is_darlington: bool,
+    pub v_ceo_max: f64,
+    pub v_cbo_max: f64,
+    pub v_ebo_max: f64,
+    pub beta_nom: f64,
+    pub ic_low_corner_a: f64,
+    pub ic_knee_high_a: f64,
+    pub v_be_on_nom: f64,
+    pub v_bc_on_nom: f64,
+    pub r_be_series: f64,
+    pub r_be_shunt_ohms: Option<f64>,
+    pub early_v_af: f64,
+    pub r_theta_ja_c_per_w: f64,
+    pub c_th_j_per_c: f64,
+    pub t_junction_max_c: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MosfetVariantProfile {
+    pub v_dss_max: f64,
+    pub v_gs_max: f64,
+    pub v_th_typ: f64,
+    pub v_th_min: f64,
+    pub v_th_max: f64,
+    pub rds_on_nom: f64,
+    pub v_gs_test_v: f64,
+    pub rds_temp_coeff_per_c: f64,
+    pub c_iss_pf: f64,
+    pub q_g_nc: f64,
+    pub body_diode_vf: f64,
+    pub r_theta_ja_c_per_w: f64,
+    pub c_th_j_per_c: f64,
+    pub t_junction_max_c: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComponentVariantSpec {
@@ -51,6 +121,18 @@ pub struct ComponentVariantSpec {
     pub cap_farads: Option<f64>,
     /// Capacitor representative ESR (Ohms)
     pub cap_esr_ohms: Option<f64>,
+    /// Semiconductor manufacturer name
+    pub manufacturer: Option<&'static str>,
+    /// Semiconductor device part number
+    pub part_number: Option<&'static str>,
+    /// Semiconductor package style
+    pub semi_pkg: Option<SemiconductorPackage>,
+    /// Physical pin slot mapping `(electrical PinId.0, pin symbol)`
+    pub pin_map: Option<[(u8, &'static str); 3]>,
+    /// Datasheet-backed BJT operating & thermal profile
+    pub bjt_profile: Option<BjtVariantProfile>,
+    /// Datasheet-backed MOSFET operating & thermal profile
+    pub mosfet_profile: Option<MosfetVariantProfile>,
     /// Manufacturer / series reference
     pub datasheet_note: &'static str,
 }
@@ -85,6 +167,12 @@ impl ComponentVariantSpec {
             motor_rpm_nom: None,
             cap_farads: None,
             cap_esr_ohms: None,
+            manufacturer: None,
+            part_number: None,
+            semi_pkg: None,
+            pin_map: None,
+            bjt_profile: None,
+            mosfet_profile: None,
             datasheet_note,
         }
     }
@@ -651,128 +739,860 @@ pub static ZENER_VARIANTS: &[ComponentVariantSpec] = &[
     },
 ];
 
+// BJT pin slot mappings (PinId(1)=B, PinId(2)=C, PinId(3)=E)
+const PIN_BJT_EBC: [(u8, &str); 3] = [(3, "E"), (1, "B"), (2, "C")];
+const PIN_BJT_CBE: [(u8, &str); 3] = [(2, "C"), (1, "B"), (3, "E")];
+const PIN_BJT_ECB: [(u8, &str); 3] = [(3, "E"), (2, "C"), (1, "B")];
+const PIN_BJT_BCE: [(u8, &str); 3] = [(1, "B"), (2, "C"), (3, "E")];
+const PIN_BJT_SOT23: [(u8, &str); 3] = [(1, "B"), (3, "E"), (2, "C")];
+
+// MOSFET pin slot mappings (PinId(1)=G, PinId(2)=D, PinId(3)=S)
+const PIN_MOS_GDS: [(u8, &str); 3] = [(1, "G"), (2, "D"), (3, "S")];
+const PIN_MOS_SGD: [(u8, &str); 3] = [(3, "S"), (1, "G"), (2, "D")];
+const PIN_MOS_DGS: [(u8, &str); 3] = [(2, "D"), (1, "G"), (3, "S")];
+const PIN_MOS_SDG: [(u8, &str); 3] = [(3, "S"), (2, "D"), (1, "G")];
+const PIN_MOS_SOT23: [(u8, &str); 3] = [(1, "G"), (3, "S"), (2, "D")];
+
 pub static BJT_NPN_VARIANTS: &[ComponentVariantSpec] = &[
+    // 0: Default PN2222A TO-92 (preserved idx 0 for .pxc compatibility)
     ComponentVariantSpec {
         max_power_watts: Some(0.625),
         max_voltage: Some(40.0),
         max_current: Some(0.6),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("PN2222A"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_EBC),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 40.0,
+            v_cbo_max: 75.0,
+            v_ebo_max: 6.0,
+            beta_nom: 200.0,
+            ic_low_corner_a: 5e-5,
+            ic_knee_high_a: 0.35,
+            v_be_on_nom: 0.72,
+            v_bc_on_nom: 0.58,
+            r_be_series: 1.5,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-92-PN2222A",
-            "TO-92 PN2222A (40V, 600mA, 0.625W)",
+            "TO-92 PN2222A (40V, 600mA, E-B-C)",
             "TO-92 Plastic (2.54mm Spread)",
             1.0,
             PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
-            "ON Semi PN2222A (TO-92 4.6x3.6x4.6mm; breadboard-spread 2.54mm inline leads)",
+            "ON Semi PN2222A (TO-92, E-B-C, 40V Vceo, 600mA, 625mW, hFE typ 200)",
         )
     },
+    // 1: BD139 TO-126 (preserved idx 1)
     ComponentVariantSpec {
         max_power_watts: Some(1.25),
         max_voltage: Some(80.0),
         max_current: Some(1.5),
+        manufacturer: Some("STMicroelectronics"),
+        part_number: Some("BD139"),
+        semi_pkg: Some(SemiconductorPackage::To126),
+        pin_map: Some(PIN_BJT_ECB),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 80.0,
+            v_cbo_max: 80.0,
+            v_ebo_max: 5.0,
+            beta_nom: 100.0,
+            ic_low_corner_a: 2e-4,
+            ic_knee_high_a: 0.90,
+            v_be_on_nom: 0.75,
+            v_bc_on_nom: 0.58,
+            r_be_series: 0.85,
+            r_be_shunt_ohms: None,
+            early_v_af: 90.0,
+            r_theta_ja_c_per_w: 100.0,
+            c_th_j_per_c: 0.25,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-126-BD139",
-            "TO-126 BD139 Medium Power (80V, 1.5A)",
+            "TO-126 BD139 Med-Power (80V, 1.5A, E-C-B)",
             "TO-126 Bolt-Hole Body",
             1.5,
             PhysicalDimensionsMm::new(7.8, 2.7, 11.0, 2.54),
-            "STMicro BD139 (TO-126 7.8x2.7x11.0mm, 2.29->2.54mm inline)",
+            "STMicro BD139 (TO-126, E-C-B, 80V Vceo, 1.5A, 1.25W free-air)",
         )
     },
+    // 2: TIP31C TO-220 (preserved idx 2)
     ComponentVariantSpec {
         max_power_watts: Some(2.0),
         max_voltage: Some(100.0),
         max_current: Some(3.0),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("TIP31C"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_BJT_BCE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 100.0,
+            v_cbo_max: 100.0,
+            v_ebo_max: 5.0,
+            beta_nom: 45.0,
+            ic_low_corner_a: 1e-3,
+            ic_knee_high_a: 1.6,
+            v_be_on_nom: 0.82,
+            v_bc_on_nom: 0.56,
+            r_be_series: 0.45,
+            r_be_shunt_ohms: None,
+            early_v_af: 80.0,
+            r_theta_ja_c_per_w: 62.5,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-220-TIP31C",
-            "TO-220 TIP31C Power (100V, 3.0A)",
+            "TO-220 TIP31C Power (100V, 3.0A, B-C-E)",
             "TO-220 Metal Tab",
             2.0,
             PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
-            "ON Semi TIP31C (TO-220 10.2x4.5x15.6mm, 2.54mm inline)",
+            "ON Semi TIP31C (TO-220, B-C-E, 100V Vceo, 3.0A, 2.0W unheatsinked)",
+        )
+    },
+    // 3: BC547B TO-92
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(45.0),
+        max_current: Some(0.1),
+        manufacturer: Some("ON Semiconductor / NXP"),
+        part_number: Some("BC547B"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_CBE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 45.0,
+            v_cbo_max: 50.0,
+            v_ebo_max: 6.0,
+            beta_nom: 290.0,
+            ic_low_corner_a: 2e-5,
+            ic_knee_high_a: 0.06,
+            v_be_on_nom: 0.66,
+            v_bc_on_nom: 0.56,
+            r_be_series: 2.2,
+            r_be_shunt_ohms: None,
+            early_v_af: 110.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BC547B",
+            "TO-92 BC547B Low-Noise (45V, 100mA, C-B-E)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi BC547B (TO-92, C-B-E, 45V Vceo, 100mA, 500mW, hFE typ 290)",
+        )
+    },
+    // 4: BC548B TO-92
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(30.0),
+        max_current: Some(0.1),
+        manufacturer: Some("ON Semiconductor / NXP"),
+        part_number: Some("BC548B"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_CBE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 30.0,
+            v_cbo_max: 30.0,
+            v_ebo_max: 5.0,
+            beta_nom: 290.0,
+            ic_low_corner_a: 2e-5,
+            ic_knee_high_a: 0.06,
+            v_be_on_nom: 0.66,
+            v_bc_on_nom: 0.56,
+            r_be_series: 2.2,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BC548B",
+            "TO-92 BC548B GP Signal (30V, 100mA, C-B-E)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi BC548B (TO-92, C-B-E, 30V Vceo, 100mA, 500mW, hFE typ 290)",
+        )
+    },
+    // 5: 2N3904 TO-92
+    ComponentVariantSpec {
+        max_power_watts: Some(0.625),
+        max_voltage: Some(40.0),
+        max_current: Some(0.2),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("2N3904"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_EBC),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 40.0,
+            v_cbo_max: 60.0,
+            v_ebo_max: 6.0,
+            beta_nom: 180.0,
+            ic_low_corner_a: 3e-5,
+            ic_knee_high_a: 0.12,
+            v_be_on_nom: 0.68,
+            v_bc_on_nom: 0.57,
+            r_be_series: 1.8,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-2N3904",
+            "TO-92 2N3904 Small-Signal (40V, 200mA, E-B-C)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi 2N3904 (TO-92, E-B-C, 40V Vceo, 200mA, 625mW, hFE typ 180)",
+        )
+    },
+    // 6: 2N2222A TO-18 Metal Can
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(40.0),
+        max_current: Some(0.8),
+        manufacturer: Some("Microsemi / STMicro"),
+        part_number: Some("2N2222A (TO-18)"),
+        semi_pkg: Some(SemiconductorPackage::To18),
+        pin_map: Some(PIN_BJT_EBC),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 40.0,
+            v_cbo_max: 75.0,
+            v_ebo_max: 6.0,
+            beta_nom: 200.0,
+            ic_low_corner_a: 5e-5,
+            ic_knee_high_a: 0.45,
+            v_be_on_nom: 0.72,
+            v_bc_on_nom: 0.58,
+            r_be_series: 1.4,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 300.0,
+            c_th_j_per_c: 0.035,
+            t_junction_max_c: 200.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-18-2N2222A",
+            "TO-18 2N2222A Metal Can (40V, 800mA, E-B-C)",
+            "TO-18 Metal Can w/ Tab",
+            1.25,
+            PhysicalDimensionsMm::new(4.8, 4.8, 5.3, 2.54),
+            "Microsemi/STMicro 2N2222A (TO-18 Metal Can, tab=Emitter, 40V, 800mA, 500mW @ 25C)",
+        )
+    },
+    // 7: TIP120 TO-220 NPN Darlington
+    ComponentVariantSpec {
+        max_power_watts: Some(2.0),
+        max_voltage: Some(60.0),
+        max_current: Some(5.0),
+        manufacturer: Some("ON Semiconductor / STMicro"),
+        part_number: Some("TIP120"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_BJT_BCE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: true,
+            v_ceo_max: 60.0,
+            v_cbo_max: 60.0,
+            v_ebo_max: 5.0,
+            beta_nom: 2000.0,
+            ic_low_corner_a: 2e-3,
+            ic_knee_high_a: 3.5,
+            v_be_on_nom: 1.38,
+            v_bc_on_nom: 0.62,
+            r_be_series: 0.35,
+            r_be_shunt_ohms: Some(8120.0),
+            early_v_af: 90.0,
+            r_theta_ja_c_per_w: 62.5,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-220-TIP120",
+            "TO-220 TIP120 Darlington (60V, 5.0A, B-C-E)",
+            "TO-220 Metal Tab (Darlington)",
+            2.0,
+            PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
+            "ON Semi TIP120 (TO-220 NPN Darlington, B-C-E, 60V, 5A, hFE>=1000 @ 3A, Vbe~1.4V)",
+        )
+    },
+    // 8: MMBT2222A SOT-23 SMD
+    ComponentVariantSpec {
+        max_power_watts: Some(0.35),
+        max_voltage: Some(40.0),
+        max_current: Some(0.6),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("MMBT2222A"),
+        semi_pkg: Some(SemiconductorPackage::Sot23),
+        pin_map: Some(PIN_BJT_SOT23),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 40.0,
+            v_cbo_max: 75.0,
+            v_ebo_max: 6.0,
+            beta_nom: 200.0,
+            ic_low_corner_a: 5e-5,
+            ic_knee_high_a: 0.35,
+            v_be_on_nom: 0.72,
+            v_bc_on_nom: 0.58,
+            r_be_series: 1.5,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 357.0,
+            c_th_j_per_c: 0.012,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "SOT-23-MMBT2222A",
+            "SOT-23 MMBT2222A SMD (40V, 600mA, 1:B 2:E 3:C)",
+            "SOT-23 SMD (2.54mm Breakout)",
+            0.75,
+            PhysicalDimensionsMm::new(2.9, 1.3, 1.0, 2.54),
+            "ON Semi MMBT2222A (SOT-23 2.9x1.3x1.0mm SMD adapted to 2.54mm triangle; 40V, 600mA, 350mW)",
         )
     },
 ];
 
 pub static BJT_PNP_VARIANTS: &[ComponentVariantSpec] = &[
+    // 0: Default 2N3906 TO-92 (preserved idx 0)
     ComponentVariantSpec {
         max_power_watts: Some(0.625),
         max_voltage: Some(40.0),
         max_current: Some(0.2),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("2N3906"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_EBC),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 40.0,
+            v_cbo_max: 40.0,
+            v_ebo_max: 5.0,
+            beta_nom: 180.0,
+            ic_low_corner_a: 3e-5,
+            ic_knee_high_a: 0.12,
+            v_be_on_nom: 0.68,
+            v_bc_on_nom: 0.57,
+            r_be_series: 1.8,
+            r_be_shunt_ohms: None,
+            early_v_af: 90.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-92-2N3906",
-            "TO-92 2N3906 (40V, 200mA, 0.625W)",
+            "TO-92 2N3906 (40V, 200mA, E-B-C)",
             "TO-92 Plastic (2.54mm Spread)",
             1.0,
             PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
-            "ON Semi 2N3906 (TO-92 4.6x3.6x4.6mm; breadboard-spread 2.54mm inline leads)",
+            "ON Semi 2N3906 (TO-92, E-B-C, -40V Vceo, 200mA, 625mW)",
         )
     },
+    // 1: BD140 TO-126 (preserved idx 1)
     ComponentVariantSpec {
         max_power_watts: Some(1.25),
         max_voltage: Some(80.0),
         max_current: Some(1.5),
+        manufacturer: Some("STMicroelectronics"),
+        part_number: Some("BD140"),
+        semi_pkg: Some(SemiconductorPackage::To126),
+        pin_map: Some(PIN_BJT_ECB),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 80.0,
+            v_cbo_max: 80.0,
+            v_ebo_max: 5.0,
+            beta_nom: 100.0,
+            ic_low_corner_a: 2e-4,
+            ic_knee_high_a: 0.90,
+            v_be_on_nom: 0.75,
+            v_bc_on_nom: 0.58,
+            r_be_series: 0.85,
+            r_be_shunt_ohms: None,
+            early_v_af: 85.0,
+            r_theta_ja_c_per_w: 100.0,
+            c_th_j_per_c: 0.25,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-126-BD140",
-            "TO-126 BD140 Medium Power (80V, 1.5A)",
+            "TO-126 BD140 Med-Power (80V, 1.5A, E-C-B)",
             "TO-126 Bolt-Hole Body",
             1.5,
             PhysicalDimensionsMm::new(7.8, 2.7, 11.0, 2.54),
-            "STMicro BD140 (TO-126 7.8x2.7x11.0mm, 2.29->2.54mm inline)",
+            "STMicro BD140 (TO-126, E-C-B, -80V Vceo, 1.5A, 1.25W free-air)",
         )
     },
+    // 2: TIP32C TO-220 (preserved idx 2)
     ComponentVariantSpec {
         max_power_watts: Some(2.0),
         max_voltage: Some(100.0),
         max_current: Some(3.0),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("TIP32C"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_BJT_BCE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 100.0,
+            v_cbo_max: 100.0,
+            v_ebo_max: 5.0,
+            beta_nom: 45.0,
+            ic_low_corner_a: 1e-3,
+            ic_knee_high_a: 1.6,
+            v_be_on_nom: 0.82,
+            v_bc_on_nom: 0.56,
+            r_be_series: 0.45,
+            r_be_shunt_ohms: None,
+            early_v_af: 80.0,
+            r_theta_ja_c_per_w: 62.5,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-220-TIP32C",
-            "TO-220 TIP32C Power (100V, 3.0A)",
+            "TO-220 TIP32C Power (100V, 3.0A, B-C-E)",
             "TO-220 Metal Tab",
             2.0,
             PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
-            "ON Semi TIP32C (TO-220 10.2x4.5x15.6mm, 2.54mm inline)",
+            "ON Semi TIP32C (TO-220, B-C-E, -100V Vceo, 3.0A, 2.0W unheatsinked)",
+        )
+    },
+    // 3: BC557B TO-92
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(45.0),
+        max_current: Some(0.1),
+        manufacturer: Some("ON Semiconductor / NXP"),
+        part_number: Some("BC557B"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_CBE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 45.0,
+            v_cbo_max: 50.0,
+            v_ebo_max: 5.0,
+            beta_nom: 290.0,
+            ic_low_corner_a: 2e-5,
+            ic_knee_high_a: 0.06,
+            v_be_on_nom: 0.66,
+            v_bc_on_nom: 0.56,
+            r_be_series: 2.2,
+            r_be_shunt_ohms: None,
+            early_v_af: 100.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BC557B",
+            "TO-92 BC557B Low-Noise (45V, 100mA, C-B-E)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi BC557B (TO-92, C-B-E, -45V Vceo, 100mA, 500mW, hFE typ 290)",
+        )
+    },
+    // 4: BC558B TO-92
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(30.0),
+        max_current: Some(0.1),
+        manufacturer: Some("ON Semiconductor / NXP"),
+        part_number: Some("BC558B"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_BJT_CBE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 30.0,
+            v_cbo_max: 30.0,
+            v_ebo_max: 5.0,
+            beta_nom: 290.0,
+            ic_low_corner_a: 2e-5,
+            ic_knee_high_a: 0.06,
+            v_be_on_nom: 0.66,
+            v_bc_on_nom: 0.56,
+            r_be_series: 2.2,
+            r_be_shunt_ohms: None,
+            early_v_af: 95.0,
+            r_theta_ja_c_per_w: 200.0,
+            c_th_j_per_c: 0.050,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BC558B",
+            "TO-92 BC558B GP Signal (30V, 100mA, C-B-E)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi BC558B (TO-92, C-B-E, -30V Vceo, 100mA, 500mW, hFE typ 290)",
+        )
+    },
+    // 5: 2N2907A TO-18 Metal Can
+    ComponentVariantSpec {
+        max_power_watts: Some(0.5),
+        max_voltage: Some(60.0),
+        max_current: Some(0.6),
+        manufacturer: Some("ON Semiconductor / Microsemi"),
+        part_number: Some("2N2907A (TO-18)"),
+        semi_pkg: Some(SemiconductorPackage::To18),
+        pin_map: Some(PIN_BJT_EBC),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: false,
+            v_ceo_max: 60.0,
+            v_cbo_max: 60.0,
+            v_ebo_max: 5.0,
+            beta_nom: 200.0,
+            ic_low_corner_a: 5e-5,
+            ic_knee_high_a: 0.40,
+            v_be_on_nom: 0.72,
+            v_bc_on_nom: 0.58,
+            r_be_series: 1.5,
+            r_be_shunt_ohms: None,
+            early_v_af: 95.0,
+            r_theta_ja_c_per_w: 325.0,
+            c_th_j_per_c: 0.035,
+            t_junction_max_c: 200.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-18-2N2907A",
+            "TO-18 2N2907A Metal Can (60V, 600mA, E-B-C)",
+            "TO-18 Metal Can w/ Tab",
+            1.25,
+            PhysicalDimensionsMm::new(4.8, 4.8, 5.3, 2.54),
+            "ON Semi 2N2907A (TO-18 Metal Can, tab=Emitter, -60V, 600mA, 500mW @ 25C)",
+        )
+    },
+    // 6: TIP125 TO-220 PNP Darlington
+    ComponentVariantSpec {
+        max_power_watts: Some(2.0),
+        max_voltage: Some(60.0),
+        max_current: Some(5.0),
+        manufacturer: Some("ON Semiconductor / STMicro"),
+        part_number: Some("TIP125"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_BJT_BCE),
+        bjt_profile: Some(BjtVariantProfile {
+            is_darlington: true,
+            v_ceo_max: 60.0,
+            v_cbo_max: 60.0,
+            v_ebo_max: 5.0,
+            beta_nom: 2000.0,
+            ic_low_corner_a: 2e-3,
+            ic_knee_high_a: 3.5,
+            v_be_on_nom: 1.38,
+            v_bc_on_nom: 0.62,
+            r_be_series: 0.35,
+            r_be_shunt_ohms: Some(8120.0),
+            early_v_af: 85.0,
+            r_theta_ja_c_per_w: 62.5,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-220-TIP125",
+            "TO-220 TIP125 Darlington (60V, 5.0A, B-C-E)",
+            "TO-220 Metal Tab (Darlington)",
+            2.0,
+            PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
+            "ON Semi TIP125 (TO-220 PNP Darlington, B-C-E, -60V, 5A, hFE>=1000 @ 3A, Vbe~1.4V)",
         )
     },
 ];
 
 pub static MOSFET_N_VARIANTS: &[ComponentVariantSpec] = &[
+    // 0: IRLZ44N Logic-Level TO-220AB (preserved idx 0)
     ComponentVariantSpec {
-        max_power_watts: Some(2.0),
+        max_power_watts: Some(2.4),
         max_voltage: Some(55.0),
-        max_current: Some(5.0),
+        max_current: Some(47.0),
+        manufacturer: Some("Infineon Technologies"),
+        part_number: Some("IRLZ44N"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_MOS_GDS),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 55.0,
+            v_gs_max: 16.0,
+            v_th_typ: 1.5,
+            v_th_min: 1.0,
+            v_th_max: 2.0,
+            rds_on_nom: 0.025,
+            v_gs_test_v: 5.0,
+            rds_temp_coeff_per_c: 0.0055,
+            c_iss_pf: 2000.0,
+            q_g_nc: 38.0,
+            body_diode_vf: 0.85,
+            r_theta_ja_c_per_w: 62.0,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 175.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-220-IRLZ44N",
-            "TO-220 IRLZ44N Logic-Level (55V, 5A)",
-            "TO-220AB Metal Tab",
+            "TO-220 IRLZ44N Logic-Level (55V, 25mOhm@5V, G-D-S)",
+            "TO-220AB Metal Tab (Logic-Level)",
             1.5,
             PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
-            "Infineon IRLZ44N (TO-220AB 10.2x4.5x15.6mm, 2.54mm inline)",
+            "Infineon IRLZ44N (TO-220AB, G-D-S, 55V, Vgs(th) 1-2V, 25mOhm@5V, Vgs<=+/-16V)",
         )
     },
+    // 1: 2N7000 Signal TO-92 (preserved idx 1)
     ComponentVariantSpec {
         max_power_watts: Some(0.4),
         max_voltage: Some(60.0),
         max_current: Some(0.2),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("2N7000"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_MOS_SGD),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 60.0,
+            v_gs_max: 20.0,
+            v_th_typ: 2.1,
+            v_th_min: 0.8,
+            v_th_max: 3.0,
+            rds_on_nom: 1.8,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.006,
+            c_iss_pf: 50.0,
+            q_g_nc: 1.2,
+            body_diode_vf: 0.88,
+            r_theta_ja_c_per_w: 312.5,
+            c_th_j_per_c: 0.032,
+            t_junction_max_c: 150.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-92-2N7000",
-            "TO-92 2N7000 Signal FET (60V, 200mA)",
+            "TO-92 2N7000 Signal FET (60V, 200mA, S-G-D)",
             "TO-92 Plastic (2.54mm Spread)",
             1.0,
             PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
-            "ON Semi 2N7000 (TO-92 4.6x3.6x4.6mm; breadboard-spread 2.54mm inline)",
+            "ON Semi 2N7000 (TO-92, S-G-D, 60V, 200mA, 400mW, Rds(on) typ 1.8 Ohm @ 10V)",
         )
     },
+    // 2: IRFP260N TO-247AC (preserved idx 2)
     ComponentVariantSpec {
-        max_power_watts: Some(4.5),
+        max_power_watts: Some(3.75),
         max_voltage: Some(200.0),
-        max_current: Some(20.0),
+        max_current: Some(50.0),
+        manufacturer: Some("Infineon Technologies"),
+        part_number: Some("IRFP260N"),
+        semi_pkg: Some(SemiconductorPackage::To247),
+        pin_map: Some(PIN_MOS_GDS),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 200.0,
+            v_gs_max: 20.0,
+            v_th_typ: 3.0,
+            v_th_min: 2.0,
+            v_th_max: 4.0,
+            rds_on_nom: 0.040,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.0065,
+            c_iss_pf: 4050.0,
+            q_g_nc: 234.0,
+            body_diode_vf: 0.90,
+            r_theta_ja_c_per_w: 40.0,
+            c_th_j_per_c: 1.40,
+            t_junction_max_c: 175.0,
+        }),
         ..ComponentVariantSpec::empty(
             "TO-247-IRFP260N",
-            "TO-247 IRFP260N Heavy Power (200V, 20A)",
+            "TO-247 IRFP260N Power (200V, 40mOhm, G-D-S)",
             "TO-247AC High-Power Tab",
             2.0,
             PhysicalDimensionsMm::new(15.9, 5.0, 21.0, 5.08),
-            "Infineon IRFP260N (TO-247AC 15.9x5.0x21.0mm, 5.44->5.08mm pitch)",
+            "Infineon IRFP260N (TO-247AC, G-D-S, 200V, 50A silicon / 3.75W free-air, 40mOhm@10V)",
+        )
+    },
+    // 3: BS170 Signal TO-92 (ON Semi D-G-S pinout)
+    ComponentVariantSpec {
+        max_power_watts: Some(0.83),
+        max_voltage: Some(60.0),
+        max_current: Some(0.5),
+        manufacturer: Some("ON Semiconductor"),
+        part_number: Some("BS170"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_MOS_DGS),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 60.0,
+            v_gs_max: 20.0,
+            v_th_typ: 2.1,
+            v_th_min: 0.8,
+            v_th_max: 3.0,
+            rds_on_nom: 1.2,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.006,
+            c_iss_pf: 24.0,
+            q_g_nc: 1.0,
+            body_diode_vf: 0.88,
+            r_theta_ja_c_per_w: 150.0,
+            c_th_j_per_c: 0.065,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BS170",
+            "TO-92 BS170 Signal FET (60V, 500mA, D-G-S)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "ON Semi BS170 (TO-92, D-G-S, 60V, 500mA, 830mW, Rds(on) typ 1.2 Ohm @ 10V)",
+        )
+    },
+    // 4: IRFZ44N Standard-Gate TO-220AB
+    ComponentVariantSpec {
+        max_power_watts: Some(2.4),
+        max_voltage: Some(55.0),
+        max_current: Some(49.0),
+        manufacturer: Some("Infineon Technologies"),
+        part_number: Some("IRFZ44N"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_MOS_GDS),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 55.0,
+            v_gs_max: 20.0,
+            v_th_typ: 3.0,
+            v_th_min: 2.0,
+            v_th_max: 4.0,
+            rds_on_nom: 0.0175,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.0055,
+            c_iss_pf: 1470.0,
+            q_g_nc: 63.0,
+            body_diode_vf: 0.88,
+            r_theta_ja_c_per_w: 62.0,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 175.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-220-IRFZ44N",
+            "TO-220 IRFZ44N Std-Gate (55V, 17.5mOhm@10V, G-D-S)",
+            "TO-220AB Metal Tab (10V Drive)",
+            1.5,
+            PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
+            "Infineon IRFZ44N (TO-220AB, G-D-S, 55V, Vgs(th) 2-4V, 17.5mOhm@10V, Vgs<=+/-20V)",
+        )
+    },
+    // 5: 2N7002 SOT-23 SMD
+    ComponentVariantSpec {
+        max_power_watts: Some(0.2),
+        max_voltage: Some(60.0),
+        max_current: Some(0.115),
+        manufacturer: Some("ON Semiconductor / Vishay"),
+        part_number: Some("2N7002"),
+        semi_pkg: Some(SemiconductorPackage::Sot23),
+        pin_map: Some(PIN_MOS_SOT23),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 60.0,
+            v_gs_max: 20.0,
+            v_th_typ: 1.8,
+            v_th_min: 1.0,
+            v_th_max: 2.5,
+            rds_on_nom: 5.0,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.006,
+            c_iss_pf: 20.0,
+            q_g_nc: 0.8,
+            body_diode_vf: 0.90,
+            r_theta_ja_c_per_w: 625.0,
+            c_th_j_per_c: 0.008,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "SOT-23-2N7002",
+            "SOT-23 2N7002 SMD (60V, 115mA, 1:G 2:S 3:D)",
+            "SOT-23 SMD (2.54mm Breakout)",
+            0.75,
+            PhysicalDimensionsMm::new(2.9, 1.3, 1.0, 2.54),
+            "ON Semi 2N7002 (SOT-23 2.9x1.3x1.0mm SMD adapted to 2.54mm triangle; 60V, 115mA, 200mW)",
+        )
+    },
+];
+
+pub static MOSFET_P_VARIANTS: &[ComponentVariantSpec] = &[
+    // 0: BS250 TO-92 P-channel signal FET (Vishay Siliconix S-D-G)
+    ComponentVariantSpec {
+        max_power_watts: Some(0.83),
+        max_voltage: Some(60.0),
+        max_current: Some(0.25),
+        manufacturer: Some("Vishay Siliconix"),
+        part_number: Some("BS250"),
+        semi_pkg: Some(SemiconductorPackage::To92),
+        pin_map: Some(PIN_MOS_SDG),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 60.0,
+            v_gs_max: 20.0,
+            v_th_typ: 2.2,
+            v_th_min: 1.0,
+            v_th_max: 3.5,
+            rds_on_nom: 5.5,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.006,
+            c_iss_pf: 60.0,
+            q_g_nc: 1.8,
+            body_diode_vf: 0.90,
+            r_theta_ja_c_per_w: 150.0,
+            c_th_j_per_c: 0.065,
+            t_junction_max_c: 150.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-92-BS250",
+            "TO-92 BS250 P-FET (-60V, 250mA, S-D-G)",
+            "TO-92 Plastic (2.54mm Spread)",
+            1.0,
+            PhysicalDimensionsMm::new(4.6, 3.6, 4.6, 2.54),
+            "Vishay Siliconix BS250 (TO-92, S-D-G, -60V, 250mA, 830mW, Rds(on) typ 5.5 Ohm @ -10V)",
+        )
+    },
+    // 1: IRF9540N TO-220AB P-channel power FET
+    ComponentVariantSpec {
+        max_power_watts: Some(2.4),
+        max_voltage: Some(100.0),
+        max_current: Some(23.0),
+        manufacturer: Some("Infineon Technologies"),
+        part_number: Some("IRF9540N"),
+        semi_pkg: Some(SemiconductorPackage::To220),
+        pin_map: Some(PIN_MOS_GDS),
+        mosfet_profile: Some(MosfetVariantProfile {
+            v_dss_max: 100.0,
+            v_gs_max: 20.0,
+            v_th_typ: 3.0,
+            v_th_min: 2.0,
+            v_th_max: 4.0,
+            rds_on_nom: 0.117,
+            v_gs_test_v: 10.0,
+            rds_temp_coeff_per_c: 0.006,
+            c_iss_pf: 1300.0,
+            q_g_nc: 97.0,
+            body_diode_vf: 0.95,
+            r_theta_ja_c_per_w: 62.0,
+            c_th_j_per_c: 0.72,
+            t_junction_max_c: 175.0,
+        }),
+        ..ComponentVariantSpec::empty(
+            "TO-220-IRF9540N",
+            "TO-220 IRF9540N P-Power (-100V, 117mOhm, G-D-S)",
+            "TO-220AB Metal Tab",
+            1.5,
+            PhysicalDimensionsMm::new(10.2, 4.5, 15.6, 2.54),
+            "Infineon IRF9540N (TO-220AB, G-D-S, -100V, 23A silicon / 2.4W free-air, 117mOhm@-10V)",
         )
     },
 ];
@@ -1202,6 +2022,7 @@ pub fn variants_for_def(def_id: &str) -> &'static [ComponentVariantSpec] {
         "bjt_npn" => BJT_NPN_VARIANTS,
         "bjt_pnp" => BJT_PNP_VARIANTS,
         "mosfet_n" => MOSFET_N_VARIANTS,
+        "mosfet_p" => MOSFET_P_VARIANTS,
         "inductor" => INDUCTOR_VARIANTS,
         "potentiometer" => POTENTIOMETER_VARIANTS,
         "transformer" => TRANSFORMER_VARIANTS,
@@ -1444,18 +2265,31 @@ pub fn resolve_component_footprint(
                 };
                 (size, pins, h_px, bounds)
             }
-            "bjt_npn" | "bjt_pnp" | "mosfet_n" => {
-                let step = if v.code == "TO-247-IRFP260N" { 2 } else { 1 };
-                let pins = build_pin_span_x(base.pins, &[0, step, step * 2]);
-                let size = GridSize::new(step * 2 + 1, 1);
-                let bounds = centered_body_bounds(&pins, size, dims.body_length_mm, dims.body_width_mm);
-                let h_px = match v.code {
-                    "TO-92-PN2222A" | "TO-92-2N3906" | "TO-92-2N7000" => 13,
-                    "TO-126-BD139" | "TO-126-BD140" => 19,
-                    "TO-220-TIP31C" | "TO-220-TIP32C" | "TO-220-IRLZ44N" => 26,
-                    "TO-247-IRFP260N" => 32,
-                    _ => 15,
+            "bjt_npn" | "bjt_pnp" | "mosfet_n" | "mosfet_p" => {
+                let pkg = v.semi_pkg.unwrap_or(SemiconductorPackage::To92);
+                let default_map = if matches!(def_id, "mosfet_n" | "mosfet_p") {
+                    PIN_MOS_GDS
+                } else {
+                    PIN_BJT_BCE
                 };
+                let pin_map = v.pin_map.unwrap_or(default_map);
+                let (size, coords, h_px): (GridSize, [(i32, i32); 3], u16) = match pkg {
+                    SemiconductorPackage::To92 => (GridSize::new(3, 1), [(0, 0), (1, 0), (2, 0)], 13),
+                    SemiconductorPackage::To18 => (GridSize::new(3, 2), [(0, 1), (1, 0), (2, 1)], 15),
+                    SemiconductorPackage::To126 => (GridSize::new(3, 1), [(0, 0), (1, 0), (2, 0)], 19),
+                    SemiconductorPackage::To220 => (GridSize::new(3, 1), [(0, 0), (1, 0), (2, 0)], 26),
+                    SemiconductorPackage::To247 => (GridSize::new(5, 1), [(0, 0), (2, 0), (4, 0)], 32),
+                    SemiconductorPackage::Sot23 => (GridSize::new(3, 2), [(0, 1), (2, 1), (1, 0)], 9),
+                };
+                let pins: Vec<PinGeometry> = (0..3)
+                    .map(|idx| PinGeometry {
+                        id: PinId(pin_map[idx].0 as u16),
+                        name: pin_map[idx].1,
+                        local_pos: GridPos::new(coords[idx].0, coords[idx].1),
+                        exit_dir: crate::core::coord::CardinalDir::South,
+                    })
+                    .collect();
+                let bounds = centered_body_bounds(&pins, size, dims.body_length_mm, dims.body_width_mm);
                 (size, pins, h_px, bounds)
             }
             "inductor" => {

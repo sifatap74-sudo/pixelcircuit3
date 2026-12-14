@@ -20,6 +20,28 @@ Record every substantive change under `[Unreleased]` (or a new version heading w
 
 ---
 
+## [Unreleased] — 2026-12-14 (Update 4: Complete Transistor & MOSFET Family Correction)
+
+### Added / Changed / Fixed
+- **Variant-Specific BJT & MOSFET Families, Pinouts & P-Channel Support (`src/core/variants.rs`, `src/core/catalog.rs`, `src/core/topology.rs`, `src/core/electrical.rs`, `src/core/explanations.rs`)**:
+  - Added `SemiconductorPackage` (`To92`, `To18`, `To126`, `To220`, `To247`, `Sot23`), `BjtVariantProfile`, `MosfetVariantProfile`, and package-specific pin maps (`PIN_BJT_EBC`, `PIN_BJT_CBE`, `PIN_BJT_ECB`, `PIN_BJT_BCE`, `PIN_BJT_SOT23`, `PIN_MOS_GDS`, `PIN_MOS_SGD`, `PIN_MOS_DGS`, `PIN_MOS_SDG`, `PIN_MOS_SOT23`).
+  - Populated datasheet-verified `BJT_NPN_VARIANTS` (`PN2222A`, `BD139`, `TIP31C`, `BC547B`, `BC548B`, `2N3904`, `2N2222A (TO-18)`, `TIP120` Darlington, `MMBT2222A` SOT-23), `BJT_PNP_VARIANTS` (`2N3906`, `BD140`, `TIP32C`, `BC557B`, `BC558B`, `2N2907A (TO-18)`, `TIP125` Darlington), `MOSFET_N_VARIANTS` (`IRLZ44N`, `2N7000`, `IRFP260N`, `BS170`, `IRFZ44N`, `2N7002` SOT-23), and new `mosfet_p` (`MOSFET_P_VARIANTS`: `BS250`, `IRF9540N`).
+  - Synced variant parameters (`beta`, `v_th`, `rds_on`) and `effective_thermal_ratings_for_variant` (`R_theta_JA`, `T_j(max)`) while preserving `.pxc` compatibility and existing `0..=2` variant indices.
+- **Physics-Accurate BJT, Darlington & MOSFET Solver (`src/sim/dc.rs`, `src/sim/transient.rs`)**:
+  - Replaced fixed-gain BJT behavior with $I_C$- & $T_j$-dependent $h_{FE}$, Early voltage $V_{AF}$, temperature-shifted $V_{BE}$, true dual-junction Darlington models (`TIP120`/`TIP125`) with internal `8.12 kOhm` B-E bleeder resistors, and $V_{EB}/V_{CB}/V_{CE}/I_C$ fault limits.
+  - Implemented polarity-accurate N-ch and P-ch MOSFET equations (`pol = +/-1`), calibrated $R_{DS(on)}(T) @ V_{GS(test)}$, subthreshold/triode/saturation regions, directional body diodes (`S->D` for N-ch, `D->S` for P-ch), transient $C_{iss}$ gate charging (`mos_gate_prev_v`), and $|V_{GS}| > V_{GS(\max)}$ gate-oxide breakdown damage.
+  - Added `TransistorTelemetry` on `DcSolution` reporting part number, package, operating region, bias voltages, terminal currents, effective $h_{FE}$ / $R_{DS(on)}$, thermal limits, and breakdown fault tags.
+- **Distinct Semiconductor Package Sprites & Inspector Telemetry (`src/render/sprites.rs`, `src/render/workspace_view.rs`, `src/ui/inspector_panel.rs`)**:
+  - Rendered true extruded D-profile `TO-92` (`draw_rot_d_package`), `TO-18` metal can with emitter tab, `TO-126` slab with rear thermal backplate, `TO-220`/`TO-247` with mounting tab/bore and category stripes (Darlington amber, Logic-level cyan, Standard silver, P-FET violet), and `SOT-23` SMD gull-wing pads with Pin-1 dot.
+  - Updated Inspector identity card, live `TransistorTelemetry` card + red `FAULT:` banner, and Pinout orientation cue (`Pkg: <pkg> (<part>)`).
+- **Tests (`tests/transistor_mosfet_tests.rs`)**:
+  - Added 5 integration tests covering BJT $h_{FE}(I_C, T)$/VBE/Early/PNP behavior, `TIP120`/`TIP125` Darlington dual-$V_{BE}$ & bleeder physics, N/P-ch MOSFET thresholds/$R_{DS(on)}(T)$/high-side/body diodes, gate-oxide & B-E reverse breakdown + `C_iss` transient gate RC delay, and package pinouts/breadboard hole swapping/`.pxc` persistence.
+
+### Verification
+- `cargo test --all-targets`: **111/111 passing** (`9` unit tests in `src/main.rs` + `102` integration tests across `22` suites in `tests/`); `cargo build --bin pixelcircuit`: **0 compiler warnings**.
+
+---
+
 ## [Unreleased] — 2026-12-13 (Update 3: Physical Dimensions & Breadboard Footprints)
 
 ### Added / Changed / Fixed

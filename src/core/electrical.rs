@@ -663,11 +663,11 @@ pub fn component_ratings(
             max_power_watts: Some(def_max_power.unwrap_or(0.625)),
             allow_reverse_polarity: true,
         }),
-        ElectricalModelKind::Mosfet { .. } => Some(ComponentRatings {
+        ElectricalModelKind::Mosfet { is_n_channel } => Some(ComponentRatings {
             primary_metric: StressMetric::Power,
             max_voltage: Some(60.0),
-            max_current: Some(5.0),
-            max_power_watts: Some(def_max_power.unwrap_or(2.0)),
+            max_current: Some(if is_n_channel { 5.0 } else { 0.25 }),
+            max_power_watts: Some(def_max_power.unwrap_or(if is_n_channel { 2.4 } else { 0.83 })),
             allow_reverse_polarity: true,
         }),
         ElectricalModelKind::Battery => {
@@ -844,6 +844,33 @@ pub fn effective_thermal_ratings(
     eff
 }
 
+/// Variant-aware thermal ratings adjusting package R_theta_JA, C_th, T_j_max, and vf_tempco for BJT/MOSFET variants.
+pub fn effective_thermal_ratings_for_variant(
+    model: ElectricalModelKind,
+    def_id: &str,
+    variant_index: Option<usize>,
+    size_scale: f32,
+    params: &[(&str, f64)],
+    def_max_power: Option<f64>,
+    thermal: &ThermalRatings,
+) -> ThermalRatings {
+    let mut eff = effective_thermal_ratings(model, params, def_max_power, thermal);
+    if let Some(v) = crate::core::variants::resolve_variant(def_id, variant_index, size_scale) {
+        if let Some(bp) = v.bjt_profile {
+            eff.r_theta_ja_c_per_w = Some(bp.r_theta_ja_c_per_w);
+            eff.c_th_j_per_c = Some(bp.c_th_j_per_c);
+            eff.t_junction_max_c = Some(bp.t_junction_max_c);
+            eff.vf_tempco_v_per_c = Some(if bp.is_darlington { -0.004 } else { -0.002 });
+        } else if let Some(mp) = v.mosfet_profile {
+            eff.r_theta_ja_c_per_w = Some(mp.r_theta_ja_c_per_w);
+            eff.c_th_j_per_c = Some(mp.c_th_j_per_c);
+            eff.t_junction_max_c = Some(mp.t_junction_max_c);
+            eff.vf_tempco_v_per_c = Some(-0.003);
+        }
+    }
+    eff
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn compute_component_stress(
     model: ElectricalModelKind,
@@ -895,6 +922,17 @@ pub fn compute_component_stress_thermal_for_variant(
         params,
         def_max_power,
     )?;
+    let variant_th = thermal.map(|th| {
+        effective_thermal_ratings_for_variant(
+            model,
+            def_id,
+            variant_index,
+            size_scale,
+            params,
+            def_max_power,
+            th,
+        )
+    });
     compute_component_stress_with_ratings(
         model,
         ratings,
@@ -907,7 +945,8 @@ pub fn compute_component_stress_thermal_for_variant(
         damaged,
         temp_c,
         ambient_temp_c,
-        thermal,
+        variant_th.as_ref(),
+        variant_th.is_some(),
     )
 }
 
@@ -939,6 +978,7 @@ pub fn compute_component_stress_thermal(
         temp_c,
         ambient_temp_c,
         thermal,
+        false,
     )
 }
 
@@ -956,12 +996,19 @@ fn compute_component_stress_with_ratings(
     temp_c: f64,
     ambient_temp_c: f64,
     thermal: Option<&ThermalRatings>,
+    thermal_already_resolved: bool,
 ) -> Option<ComponentStress> {
     if !voltage_drop.is_finite() || !current_amps.is_finite() || !power_watts.is_finite() {
         return None;
     }
 
-    let eff_thermal = thermal.map(|th| effective_thermal_ratings(model, params, def_max_power, th));
+    let eff_thermal = thermal.map(|th| {
+        if thermal_already_resolved {
+            *th
+        } else {
+            effective_thermal_ratings(model, params, def_max_power, th)
+        }
+    });
     if let (Some(p_nom), Some(ref th)) = (ratings.max_power_watts, eff_thermal.as_ref()) {
         ratings.max_power_watts = Some(derated_max_power_watts(p_nom, ambient_temp_c, th));
     }

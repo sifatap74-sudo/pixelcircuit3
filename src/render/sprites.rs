@@ -7,6 +7,7 @@ use pixelcircuit::core::electrical::{ElectricalModelKind, GateKind, TransducerKi
 use pixelcircuit::core::geometry::{GridBoundsF, PinId, GRID_PITCH_MM};
 use pixelcircuit::core::variants::{
     default_variant_index, resolve_component_footprint, resolve_variant, resolve_variant_index,
+    SemiconductorPackage,
 };
 use pixelcircuit::sim::dc::ComponentDcReading;
 use sdl2::pixels::PixelFormatEnum;
@@ -1009,6 +1010,116 @@ fn rot_box(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_rot_d_package(
+    pb: &mut PixelBuffer,
+    size: GridSize,
+    rotation: Rotation,
+    bcx: f32,
+    bcy: f32,
+    hx: f32,
+    hy: f32,
+    z0: f32,
+    z1: f32,
+    base_rgb: [u8; 3],
+    stripe_rgba: [u8; 4],
+    outline: [u8; 4],
+) {
+    // True D-shaped TO-92 cross-section: flat marked face at +y (front), curved epoxy back at -y.
+    let y_flat = hy * 0.50;
+    let arc_ry = hy * 1.50;
+    const ARC_SEGS: usize = 10;
+    let mut local_pts: Vec<(f32, f32)> = Vec::with_capacity(ARC_SEGS + 2);
+    local_pts.push((bcx - hx, bcy + y_flat));
+    for i in 0..=ARC_SEGS {
+        // Angle from PI (-hx, y_flat) over the top/back (-y) to 0 (+hx, y_flat)
+        let theta = std::f32::consts::PI * (1.0 - (i as f32 / ARC_SEGS as f32));
+        let lx = bcx + hx * theta.cos();
+        let ly = bcy + y_flat - arc_ry * theta.sin();
+        local_pts.push((lx, ly));
+    }
+
+    let n = local_pts.len();
+    let rot_pts: Vec<(f32, f32)> = local_pts
+        .iter()
+        .map(|&(lx, ly)| rot_f(lx, ly, size, rotation))
+        .collect();
+    let (rcx, rcy) = rot_f(bcx, bcy - hy * 0.15, size, rotation);
+
+    // Build vertical wall segments sorted back-to-front by isometric depth (rx + ry)
+    let mut segs: Vec<(f32, usize, usize)> = (0..n)
+        .map(|i| {
+            let j = (i + 1) % n;
+            let depth = rot_pts[i].0 + rot_pts[i].1 + rot_pts[j].0 + rot_pts[j].1;
+            (depth, i, j)
+        })
+        .collect();
+    segs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let shade_col = |k: f32| -> [u8; 4] {
+        [
+            ((base_rgb[0] as f32) * k).clamp(0.0, 255.0) as u8,
+            ((base_rgb[1] as f32) * k).clamp(0.0, 255.0) as u8,
+            ((base_rgb[2] as f32) * k).clamp(0.0, 255.0) as u8,
+            255,
+        ]
+    };
+
+    for &(_, i, j) in &segs {
+        let p0 = rot_pts[i];
+        let p1 = rot_pts[j];
+        let b0 = pb.iso(p0.0, p0.1, z0);
+        let b1 = pb.iso(p1.0, p1.1, z0);
+        let t1 = pb.iso(p1.0, p1.1, z1);
+        let t0 = pb.iso(p0.0, p0.1, z1);
+
+        // Outward segment tangent in rotated grid space
+        let dx = p1.0 - p0.0;
+        let dy = p1.1 - p0.1;
+        let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+        // Right-hand/left-hand normal estimate relative to center
+        let mx = 0.5 * (p0.0 + p1.0) - rcx;
+        let my = 0.5 * (p0.1 + p1.1) - rcy;
+        let mut nx = dy / len;
+        let mut ny = -dx / len;
+        if nx * mx + ny * my < 0.0 {
+            nx = -nx;
+            ny = -ny;
+        }
+        // Brighter on +y face (left iso face), medium on +x face (right iso face), darker behind
+        let factor = (0.58 + 0.24 * ny - 0.14 * nx).clamp(0.36, 0.92);
+        let is_flat_face = (i == 0 && j == 1) || (i == n - 1 && j == 0);
+        let col = if is_flat_face {
+            shade_col((factor + 0.14).min(1.05))
+        } else {
+            shade_col(factor)
+        };
+        pb.fill_quad(t0, t1, b1, b0, col);
+        pb.line(b0.0, b0.1, b1.0, b1.1, outline);
+        if is_flat_face {
+            let sz = z0 + (z1 - z0) * 0.62;
+            let s0 = pb.iso(p0.0 + dx * 0.16, p0.1 + dy * 0.16, sz);
+            let s1 = pb.iso(p1.0 - dx * 0.16, p1.1 - dy * 0.16, sz);
+            pb.thick_line(s0.0, s0.1, s1.0, s1.1, stripe_rgba);
+        }
+    }
+
+    // Top D-cap surface
+    let top_col = shade_col(1.16);
+    let tc = pb.iso(rcx, rcy, z1);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let t0 = pb.iso(rot_pts[i].0, rot_pts[i].1, z1);
+        let t1 = pb.iso(rot_pts[j].0, rot_pts[j].1, z1);
+        pb.fill_quad(tc, t0, t1, t1, top_col);
+        pb.line(t0.0, t0.1, t1.0, t1.1, outline);
+    }
+    // Crisp flat-edge crease on top cap
+    let f0 = pb.iso(rot_pts[0].0, rot_pts[0].1, z1);
+    let f1 = pb.iso(rot_pts[1].0, rot_pts[1].1, z1);
+    pb.line(f0.0, f0.1, f1.0, f1.1, [196, 204, 218, 175]);
+}
+
 fn build_breadboard_sprite<'tex>(
     creator: &'tex TextureCreator<WindowContext>,
     kind: BreadboardKind,
@@ -1189,6 +1300,14 @@ fn build_component_sprite<'tex>(
                 | ElectricalModelKind::DigitalGate(GateKind::Not) => 4.5,
                 ElectricalModelKind::VoltageRegulator(_)
                 | ElectricalModelKind::SwitchingRegulator(_) => 5.2,
+                ElectricalModelKind::Bjt { .. } | ElectricalModelKind::Mosfet { .. } => {
+                    match v_spec.and_then(|v| v.semi_pkg) {
+                        Some(SemiconductorPackage::Sot23) => 2.6,
+                        Some(SemiconductorPackage::To18) => 4.5,
+                        Some(SemiconductorPackage::To92) => 5.0,
+                        _ => 5.2,
+                    }
+                }
                 _ => 5.5,
             };
             let pos_tip = is_positive_leg_pin(def.electrical.model, pin.id);
@@ -2233,144 +2352,347 @@ fn build_component_sprite<'tex>(
             pb.blend_px(cx + ix, cy_knob_top + iy, [56, 189, 248, 255]);
         }
         ElectricalModelKind::Bjt { is_npn } => {
-            if v_code.starts_with("TO-220") {
-                rot_box(
-                    &mut pb,
-                    size,
-                    rotation,
-                    b.min_x,
-                    b.min_y,
-                    b.max_x,
-                    b.max_y,
-                    5.0,
-                    17.5,
-                    if is_npn { [38, 42, 50, 255] } else { [48, 42, 58, 255] },
-                    [24, 28, 34, 255],
-                    [18, 20, 26, 255],
-                    [10, 12, 16, 255],
-                );
-                rot_box(
-                    &mut pb,
-                    size,
-                    rotation,
-                    b.min_x + 0.15,
-                    b.min_y,
-                    b.max_x - 0.15,
-                    b.min_y + b.height() * 0.40,
-                    17.5,
-                    24.8,
-                    [202, 210, 224, 255],
-                    [156, 164, 178, 255],
-                    [128, 136, 150, 255],
-                    [44, 48, 58, 255],
-                );
-                let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.2, size, rotation);
-                let (hpx, hpy) = pb.iso(hx, hy, 21.5);
-                pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
-            } else if v_code.starts_with("TO-126") {
-                rot_box(
-                    &mut pb,
-                    size,
-                    rotation,
-                    b.min_x,
-                    b.min_y,
-                    b.max_x,
-                    b.max_y,
-                    5.0,
-                    18.5,
-                    if is_npn { [42, 46, 54, 255] } else { [54, 46, 62, 255] },
-                    [28, 32, 38, 255],
-                    [20, 22, 28, 255],
-                    [12, 14, 18, 255],
-                );
-                let (hx, hy) = rot_f(bcx, bcy, size, rotation);
-                let (hpx, hpy) = pb.iso(hx, hy, 15.0);
-                pb.fill_circle(hpx, hpy, 2, [196, 204, 216, 220]);
-            } else {
-                let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
-                let (cx, cy_bot) = pb.iso(tcx, tcy, 5.0);
-                let (_, cy_top) = pb.iso(tcx, tcy, 14.5);
-                let rx = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
-                    .round()
-                    .clamp(7.0, 18.0) as i32;
-                let ry = (14.142 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
-                    .round()
-                    .clamp(4.0, 10.0) as i32;
-                let body_rgb = if is_npn { [42, 46, 54] } else { [54, 46, 64] };
-                pb.draw_shaded_cylinder(cx, cy_bot, cy_top, rx, ry, body_rgb, 0.24, [12, 14, 18, 255]);
-                pb.fill_iso_ellipse(
-                    cx,
-                    cy_top,
-                    rx,
-                    ry,
-                    [body_rgb[0] + 12, body_rgb[1] + 12, body_rgb[2] + 12, 255],
-                    Some([14, 16, 20, 255]),
-                );
-                pb.line(cx - rx / 2, cy_top + 2, cx + rx / 2, cy_top + 2, [160, 168, 182, 190]);
+            let pkg = v_spec
+                .and_then(|v| v.semi_pkg)
+                .unwrap_or(SemiconductorPackage::To92);
+            let is_darlington = v_spec
+                .and_then(|v| v.bjt_profile)
+                .is_some_and(|bp| bp.is_darlington);
+            match pkg {
+                SemiconductorPackage::To220 | SemiconductorPackage::To247 => {
+                    let top_col = if is_darlington {
+                        if is_npn { [48, 44, 38, 255] } else { [54, 40, 52, 255] }
+                    } else if is_npn {
+                        [38, 42, 50, 255]
+                    } else {
+                        [48, 42, 58, 255]
+                    };
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x,
+                        b.min_y,
+                        b.max_x,
+                        b.max_y,
+                        5.0,
+                        17.5,
+                        top_col,
+                        [24, 28, 34, 255],
+                        [18, 20, 26, 255],
+                        [10, 12, 16, 255],
+                    );
+                    // Metallic mounting tab behind mold
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x + 0.15,
+                        b.min_y,
+                        b.max_x - 0.15,
+                        b.min_y + b.height() * 0.40,
+                        17.5,
+                        25.0,
+                        [204, 212, 226, 255],
+                        [158, 166, 180, 255],
+                        [130, 138, 152, 255],
+                        [44, 48, 58, 255],
+                    );
+                    let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.2, size, rotation);
+                    let (hpx, hpy) = pb.iso(hx, hy, 21.8);
+                    pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
+                    // Laser face band (copper/amber dual band for TIP120/TIP125 Darlington)
+                    let (sx0, sy0) = rot_f(b.min_x + b.width() * 0.18, bcy + 0.12, size, rotation);
+                    let (sx1, sy1) = rot_f(b.max_x - b.width() * 0.18, bcy + 0.12, size, rotation);
+                    let p0 = pb.iso(sx0, sy0, 17.7);
+                    let p1 = pb.iso(sx1, sy1, 17.7);
+                    let band_col = if is_darlington {
+                        [238, 168, 58, 225]
+                    } else if is_npn {
+                        [196, 204, 218, 185]
+                    } else {
+                        [192, 154, 232, 205]
+                    };
+                    pb.thick_line(p0.0, p0.1, p1.0, p1.1, band_col);
+                }
+                SemiconductorPackage::To126 => {
+                    // Slender TO-126 slab with exposed metallic heat-spreader back + central bore
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x,
+                        b.min_y,
+                        b.max_x,
+                        b.max_y,
+                        5.0,
+                        19.0,
+                        if is_npn { [42, 46, 54, 255] } else { [56, 46, 64, 255] },
+                        [28, 32, 38, 255],
+                        [20, 22, 28, 255],
+                        [12, 14, 18, 255],
+                    );
+                    // Rear brushed aluminum thermal pad flush on back edge
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x + 0.12,
+                        b.min_y,
+                        b.max_x - 0.12,
+                        b.min_y + b.height() * 0.24,
+                        5.4,
+                        19.2,
+                        [196, 204, 218, 255],
+                        [150, 158, 172, 255],
+                        [124, 132, 146, 255],
+                        [44, 48, 58, 255],
+                    );
+                    let (hx, hy) = rot_f(bcx, bcy, size, rotation);
+                    let (hpx, hpy) = pb.iso(hx, hy, 15.5);
+                    pb.fill_circle(hpx, hpy, 2, [28, 32, 40, 255]);
+                    pb.fill_circle(hpx, hpy - 1, 1, [196, 204, 216, 180]);
+                }
+                SemiconductorPackage::To18 => {
+                    // Hermetic TO-18 brushed metallic cylindrical can + bottom brim + Emitter alignment tab
+                    let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
+                    let (cx, cy_bot) = pb.iso(tcx, tcy, 4.5);
+                    let (_, cy_brim) = pb.iso(tcx, tcy, 6.2);
+                    let (_, cy_top) = pb.iso(tcx, tcy, 15.0);
+                    let can_rgb = if is_npn { [192, 200, 214] } else { [176, 174, 198] };
+                    let rim_col = if is_npn { [212, 178, 76, 255] } else { [134, 142, 158, 255] };
+                    // Radial alignment tab pointing toward Pin 1 Emitter at (0, 1)
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        0.08,
+                        0.56,
+                        0.58,
+                        0.96,
+                        4.5,
+                        6.4,
+                        [212, 220, 232, 255],
+                        [158, 166, 180, 255],
+                        [128, 136, 150, 255],
+                        [38, 44, 54, 255],
+                    );
+                    pb.draw_shaded_cylinder(cx, cy_bot, cy_brim, 14, 7, can_rgb, 0.34, [42, 48, 58, 255]);
+                    pb.draw_shaded_cylinder(cx, cy_brim, cy_top, 12, 6, can_rgb, 0.42, [38, 44, 54, 255]);
+                    pb.fill_iso_ellipse(
+                        cx,
+                        cy_top,
+                        12,
+                        6,
+                        [
+                            can_rgb[0].saturating_add(24),
+                            can_rgb[1].saturating_add(24),
+                            can_rgb[2].saturating_add(24),
+                            255,
+                        ],
+                        Some(rim_col),
+                    );
+                }
+                SemiconductorPackage::Sot23 => {
+                    // Compact SMD SOT-23 body centered on 3x2 breakout pads
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        0.36,
+                        0.26,
+                        1.64,
+                        0.82,
+                        2.6,
+                        7.4,
+                        if is_npn { [40, 44, 52, 255] } else { [52, 44, 60, 255] },
+                        [24, 28, 36, 255],
+                        [18, 20, 26, 255],
+                        [10, 12, 16, 255],
+                    );
+                    // Gull-wing silver SMD tabs toward (0,1), (2,1), (1,0)
+                    for &(gx0, gy0, gx1, gy1) in &[
+                        (0.18, 0.72, 0.56, 0.98),
+                        (1.44, 0.72, 1.82, 0.98),
+                        (0.82, 0.04, 1.18, 0.30),
+                    ] {
+                        rot_box(
+                            &mut pb,
+                            size,
+                            rotation,
+                            gx0,
+                            gy0,
+                            gx1,
+                            gy1,
+                            2.5,
+                            4.0,
+                            [212, 220, 232, 255],
+                            [164, 172, 186, 255],
+                            [138, 146, 160, 255],
+                            [48, 54, 66, 255],
+                        );
+                    }
+                    // Pin-1 laser dot near (0,1) corner
+                    let (dx, dy) = rot_f(0.52, 0.66, size, rotation);
+                    let (px, py) = pb.iso(dx, dy, 7.6);
+                    pb.fill_circle(px, py, 2, [214, 222, 234, 230]);
+                }
+                SemiconductorPackage::To92 => {
+                    let hx = (0.5 * dims.body_length_mm / GRID_PITCH_MM).clamp(0.45, 0.95);
+                    let hy = (0.5 * dims.body_width_mm / GRID_PITCH_MM).clamp(0.35, 0.78);
+                    let base_rgb = if is_npn { [44, 48, 56] } else { [58, 46, 68] };
+                    let stripe = if is_npn {
+                        [186, 198, 214, 200]
+                    } else {
+                        [196, 152, 236, 210]
+                    };
+                    draw_rot_d_package(
+                        &mut pb,
+                        size,
+                        rotation,
+                        bcx,
+                        bcy,
+                        hx,
+                        hy,
+                        5.0,
+                        14.8,
+                        base_rgb,
+                        stripe,
+                        [12, 14, 18, 255],
+                    );
+                }
             }
         }
-        ElectricalModelKind::Mosfet { .. } => {
-            if v_code == "TO-92-2N7000" {
-                let (tcx, tcy) = rot_f(bcx, bcy, size, rotation);
-                let (cx, cy_bot) = pb.iso(tcx, tcy, 5.0);
-                let (_, cy_top) = pb.iso(tcx, tcy, 14.5);
-                let rx = (28.284 * 0.5 * (dims.body_length_mm / GRID_PITCH_MM))
-                    .round()
-                    .clamp(7.0, 18.0) as i32;
-                let ry = (14.142 * 0.5 * (dims.body_width_mm / GRID_PITCH_MM))
-                    .round()
-                    .clamp(4.0, 10.0) as i32;
-                pb.draw_shaded_cylinder(cx, cy_bot, cy_top, rx, ry, [40, 44, 52], 0.24, [12, 14, 18, 255]);
-                pb.fill_iso_ellipse(
-                    cx,
-                    cy_top,
-                    rx,
-                    ry,
-                    [54, 58, 68, 255],
-                    Some([14, 16, 20, 255]),
-                );
-                pb.line(cx - rx / 2, cy_top + 2, cx + rx / 2, cy_top + 2, [160, 168, 182, 190]);
-            } else {
-                let body_top_z = if v_code == "TO-247-IRFP260N" { 21.0 } else { 17.5 };
-                let tab_top_z = resolved.body_height_px as f32;
-                rot_box(
-                    &mut pb,
-                    size,
-                    rotation,
-                    b.min_x,
-                    b.min_y,
-                    b.max_x,
-                    b.max_y,
-                    5.0,
-                    body_top_z,
-                    [36, 40, 48, 255],
-                    [24, 28, 34, 255],
-                    [18, 20, 26, 255],
-                    [10, 12, 16, 255],
-                );
-                rot_box(
-                    &mut pb,
-                    size,
-                    rotation,
-                    b.min_x + 0.15,
-                    b.min_y,
-                    b.max_x - 0.15,
-                    b.min_y + b.height() * 0.42,
-                    body_top_z,
-                    tab_top_z,
-                    [204, 212, 226, 255],
-                    [158, 166, 180, 255],
-                    [130, 138, 152, 255],
-                    [44, 48, 58, 255],
-                );
-                let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.21, size, rotation);
-                let (hpx, hpy) = pb.iso(hx, hy, tab_top_z - 3.0);
-                pb.fill_circle(hpx, hpy, if v_code == "TO-247-IRFP260N" { 3 } else { 2 }, [28, 32, 40, 255]);
-                let (sx0, sy0) = rot_f(b.min_x + b.width() * 0.18, bcy, size, rotation);
-                let (sx1, sy1) = rot_f(b.max_x - b.width() * 0.18, bcy, size, rotation);
-                let p0 = pb.iso(sx0, sy0, body_top_z + 0.2);
-                let p1 = pb.iso(sx1, sy1, body_top_z + 0.2);
-                pb.line(p0.0, p0.1, p1.0, p1.1, [196, 204, 218, 180]);
+        ElectricalModelKind::Mosfet { is_n_channel } => {
+            let pkg = v_spec
+                .and_then(|v| v.semi_pkg)
+                .unwrap_or(SemiconductorPackage::To220);
+            let is_logic_level = v_spec
+                .and_then(|v| v.mosfet_profile)
+                .is_some_and(|mp| mp.v_gs_test_v <= 5.5);
+            match pkg {
+                SemiconductorPackage::To92 => {
+                    let hx = (0.5 * dims.body_length_mm / GRID_PITCH_MM).clamp(0.45, 0.95);
+                    let hy = (0.5 * dims.body_width_mm / GRID_PITCH_MM).clamp(0.35, 0.78);
+                    let base_rgb = if is_n_channel { [38, 46, 56] } else { [54, 42, 62] };
+                    let stripe = if is_n_channel {
+                        [72, 196, 228, 220]
+                    } else {
+                        [216, 140, 240, 220]
+                    };
+                    draw_rot_d_package(
+                        &mut pb,
+                        size,
+                        rotation,
+                        bcx,
+                        bcy,
+                        hx,
+                        hy,
+                        5.0,
+                        14.8,
+                        base_rgb,
+                        stripe,
+                        [12, 14, 18, 255],
+                    );
+                }
+                SemiconductorPackage::Sot23 => {
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        0.36,
+                        0.26,
+                        1.64,
+                        0.82,
+                        2.6,
+                        7.4,
+                        if is_n_channel { [36, 44, 56, 255] } else { [50, 40, 58, 255] },
+                        [22, 28, 38, 255],
+                        [16, 20, 28, 255],
+                        [10, 12, 16, 255],
+                    );
+                    for &(gx0, gy0, gx1, gy1) in &[
+                        (0.18, 0.72, 0.56, 0.98),
+                        (1.44, 0.72, 1.82, 0.98),
+                        (0.82, 0.04, 1.18, 0.30),
+                    ] {
+                        rot_box(
+                            &mut pb,
+                            size,
+                            rotation,
+                            gx0,
+                            gy0,
+                            gx1,
+                            gy1,
+                            2.5,
+                            4.0,
+                            [212, 220, 232, 255],
+                            [164, 172, 186, 255],
+                            [138, 146, 160, 255],
+                            [48, 54, 66, 255],
+                        );
+                    }
+                    let (dx, dy) = rot_f(0.52, 0.66, size, rotation);
+                    let (px, py) = pb.iso(dx, dy, 7.6);
+                    pb.fill_circle(px, py, 2, [56, 189, 248, 235]);
+                }
+                _ => {
+                    // TO-220AB or wide TO-247AC power MOSFET package
+                    let is_to247 = pkg == SemiconductorPackage::To247;
+                    let body_top_z = if is_to247 { 21.5 } else { 17.5 };
+                    let tab_top_z = (resolved.body_height_px as f32).max(body_top_z + 6.5);
+                    let top_col = if is_n_channel {
+                        [34, 40, 50, 255]
+                    } else {
+                        [48, 38, 58, 255]
+                    };
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x,
+                        b.min_y,
+                        b.max_x,
+                        b.max_y,
+                        5.0,
+                        body_top_z,
+                        top_col,
+                        [24, 28, 34, 255],
+                        [18, 20, 26, 255],
+                        [10, 12, 16, 255],
+                    );
+                    rot_box(
+                        &mut pb,
+                        size,
+                        rotation,
+                        b.min_x + 0.15,
+                        b.min_y,
+                        b.max_x - 0.15,
+                        b.min_y + b.height() * 0.42,
+                        body_top_z,
+                        tab_top_z,
+                        [204, 212, 226, 255],
+                        [158, 166, 180, 255],
+                        [130, 138, 152, 255],
+                        [44, 48, 58, 255],
+                    );
+                    let (hx, hy) = rot_f(bcx, b.min_y + b.height() * 0.21, size, rotation);
+                    let (hpx, hpy) = pb.iso(hx, hy, tab_top_z - 3.0);
+                    pb.fill_circle(hpx, hpy, if is_to247 { 3 } else { 2 }, [28, 32, 40, 255]);
+
+                    let (sx0, sy0) = rot_f(b.min_x + b.width() * 0.18, bcy + 0.08, size, rotation);
+                    let (sx1, sy1) = rot_f(b.max_x - b.width() * 0.18, bcy + 0.08, size, rotation);
+                    let p0 = pb.iso(sx0, sy0, body_top_z + 0.2);
+                    let p1 = pb.iso(sx1, sy1, body_top_z + 0.2);
+                    let stripe_col = if !is_n_channel {
+                        [216, 140, 240, 215]
+                    } else if is_logic_level {
+                        [56, 214, 232, 225]
+                    } else {
+                        [206, 214, 228, 195]
+                    };
+                    pb.thick_line(p0.0, p0.1, p1.0, p1.1, stripe_col);
+                }
             }
         }
         ElectricalModelKind::VoltageRegulator(reg) => {

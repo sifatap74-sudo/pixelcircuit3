@@ -7,10 +7,11 @@ use crate::core::datasheet::{
 };
 use crate::core::electrical::{
     component_ratings_for_variant, compute_component_stress_thermal_for_variant,
-    effective_thermal_ratings, ElectricalModelKind,
+    effective_thermal_ratings_for_variant, ElectricalModelKind,
 };
+use crate::core::geometry::PinId;
 use crate::core::netlist::{CompiledNetlist, NetId};
-use crate::core::topology::{ComponentId, TopologyStore};
+use crate::core::topology::{ComponentId, TerminalRef, TopologyStore};
 use crate::core::variants::resolve_variant;
 use crate::sim::avr::{UnoPowerSource, UnoR3Runtime};
 use crate::sim::dc::{
@@ -31,6 +32,7 @@ pub struct TransientEngine {
     pub timer555_q: HashMap<ComponentId, bool>,
     pub motor_bemf: HashMap<ComponentId, f64>,
     pub reg_thermal_shutdown: HashMap<ComponentId, bool>,
+    pub mos_gate_prev_v: HashMap<ComponentId, f64>,
     pub uno_runtimes: HashMap<ComponentId, UnoR3Runtime>,
     pub pir_hold_remaining: HashMap<ComponentId, f64>,
     pub prev_temps: HashMap<ComponentId, f64>,
@@ -50,6 +52,7 @@ impl TransientEngine {
             timer555_q: HashMap::new(),
             motor_bemf: HashMap::new(),
             reg_thermal_shutdown: HashMap::new(),
+            mos_gate_prev_v: HashMap::new(),
             uno_runtimes: HashMap::new(),
             pir_hold_remaining: HashMap::new(),
             prev_temps: HashMap::new(),
@@ -72,6 +75,7 @@ impl TransientEngine {
         self.timer555_q.clear();
         self.motor_bemf.clear();
         self.reg_thermal_shutdown.clear();
+        self.mos_gate_prev_v.clear();
         self.pir_hold_remaining.clear();
         self.prev_temps.clear();
         self.optical_field = OpticalFieldResult::default();
@@ -159,6 +163,7 @@ impl TransientEngine {
             motor_bemf: self.motor_bemf.clone(),
             reg_thermal_shutdown: HashMap::new(),
             uno_snapshots: HashMap::new(),
+            mos_cap_stamps: HashMap::new(),
             multimeter_shunt,
         };
 
@@ -294,6 +299,15 @@ impl TransientEngine {
                     };
                     self.reg_thermal_shutdown.insert(comp.id, next_tsd);
                     history.reg_thermal_shutdown.insert(comp.id, next_tsd);
+                }
+                ElectricalModelKind::Mosfet { .. } if dt_sec > 0.0 => {
+                    let c_iss_f = resolve_variant(comp.def_id, comp.variant_index, comp.size_scale)
+                        .and_then(|v| v.mosfet_profile)
+                        .map_or(1000e-12, |mp| (mp.c_iss_pf * 1e-12).max(1e-12));
+                    let v_gs_prev = self.mos_gate_prev_v.get(&comp.id).copied().unwrap_or(0.0);
+                    let g_ciss = c_iss_f / dt;
+                    let i_ciss_hist = g_ciss * v_gs_prev;
+                    history.mos_cap_stamps.insert(comp.id, (g_ciss, i_ciss_hist));
                 }
                 _ => {}
             }
@@ -484,6 +498,7 @@ impl TransientEngine {
                 self.ind_prev_i.remove(&comp.id);
                 self.xfmr_prev_im.remove(&comp.id);
                 self.motor_bemf.remove(&comp.id);
+                self.mos_gate_prev_v.remove(&comp.id);
                 continue;
             }
             let Some(def) = catalog.by_id(comp.def_id) else {
@@ -507,6 +522,15 @@ impl TransientEngine {
                     }
                     ElectricalModelKind::Inductor => {
                         self.ind_prev_i.insert(comp.id, reading.current_amps);
+                    }
+                    ElectricalModelKind::Mosfet { .. } => {
+                        let vg = netlist
+                            .net_of(TerminalRef::new(comp.id, PinId(1)))
+                            .map_or(0.0, |n| sol.net_voltage(n));
+                        let vs = netlist
+                            .net_of(TerminalRef::new(comp.id, PinId(3)))
+                            .map_or(0.0, |n| sol.net_voltage(n));
+                        self.mos_gate_prev_v.insert(comp.id, vg - vs);
                     }
                     ElectricalModelKind::DcMotor => {
                         // First-order mechanical rotor inertia updates back-EMF smoothly.
@@ -641,8 +665,11 @@ pub fn advance_component_damage(
             };
             if c.damaged {
                 let eff_thermal = def.datasheet.thermal.as_ref().map(|th| {
-                    effective_thermal_ratings(
+                    effective_thermal_ratings_for_variant(
                         def.electrical.model,
+                        c.def_id,
+                        c.variant_index,
+                        c.size_scale,
                         &c.params,
                         def.electrical.max_power_watts,
                         th,
@@ -682,8 +709,11 @@ pub fn advance_component_damage(
         };
 
         let eff_thermal = def.datasheet.thermal.as_ref().map(|th| {
-            effective_thermal_ratings(
+            effective_thermal_ratings_for_variant(
                 def.electrical.model,
+                def_id,
+                variant_index,
+                size_scale,
                 &params_copy,
                 def.electrical.max_power_watts,
                 th,
@@ -729,7 +759,12 @@ pub fn advance_component_damage(
                     ElectricalModelKind::ZenerDiode => false,
                     _ => reading.voltage_drop.abs() > v_max,
                 });
-            let hard_electrical_fault = stress.reverse_polarity || hard_overvoltage;
+            let semi_fault = sol
+                .transistor_telemetry
+                .get(&id)
+                .is_some_and(|t| t.fault_tag.is_some());
+            let hard_electrical_fault =
+                stress.reverse_polarity || hard_overvoltage || semi_fault;
 
             let tj_max_opt = eff_thermal.as_ref().and_then(|th| th.t_junction_max_c);
             let has_thermal_mass = eff_thermal
@@ -739,7 +774,9 @@ pub fn advance_component_damage(
                 && tj_max_opt.is_some();
 
             let next_dmg = if hard_electrical_fault {
-                let excess = (stress.utilization - 1.0).clamp(0.25, 10.0);
+                let excess = (stress.utilization - 1.0)
+                    .max(if semi_fault { 1.5 } else { 0.25 })
+                    .clamp(0.25, 10.0);
                 (prev_damage + excess * dt * 0.5).min(1.0)
             } else if matches!(
                 def.electrical.model,

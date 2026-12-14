@@ -2,8 +2,9 @@ use pixelcircuit::core::breadboard::BreadboardId;
 use pixelcircuit::core::catalog::{ComponentCatalog, ComponentDef};
 use pixelcircuit::core::coord::{GridPos, GridRect};
 use pixelcircuit::core::electrical::{
-    clamp_size_scale, compute_component_stress_thermal_for_variant, effective_thermal_ratings,
-    ElectricalModelKind, PinDomain, StressLevel, TransducerKind,
+    clamp_size_scale, compute_component_stress_thermal_for_variant,
+    effective_thermal_ratings_for_variant, ElectricalModelKind, PinDomain, StressLevel,
+    TransducerKind,
 };
 use pixelcircuit::core::geometry::GridBoundsF;
 use pixelcircuit::core::topology::{
@@ -166,8 +167,11 @@ pub fn render_workspace(
             reading.map_or(0.0, |r| r.led_brightness)
         };
         let eff_th = def.datasheet.thermal.as_ref().map(|th| {
-            effective_thermal_ratings(
+            effective_thermal_ratings_for_variant(
                 def.electrical.model,
+                comp.def_id,
+                comp.variant_index,
+                comp.size_scale,
                 &comp.params,
                 def.electrical.max_power_watts,
                 th,
