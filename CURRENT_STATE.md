@@ -5,7 +5,7 @@
 - **Last Updated**: `2026-12-13` (Update 3: Physical Dimensions, Metric Footprints, Breadboard Alignment & Placement Validation)
 - **Crate Version**: `0.1.0` (`Cargo.toml`)
 - **Last Verified Toolchain**: `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` with `sdl2 2.26.5` & `SDL2_ttf 2.20.1` (`pkg-config`)
-- **Version Control Status**: **No `.git` repository or GitHub remote configured** in `/app/applet` (see `TASK_HANDOFF.md`).
+- **Version Control Status**: **Local `.git` initialized on branch `main`; no GitHub `origin` remote configured yet** in `/app/applet` (see `TASK_HANDOFF.md`).
 - **Active / Claimed Work**: *None currently claimed (Update 3 complete; awaiting next user instruction).*
 
 ---

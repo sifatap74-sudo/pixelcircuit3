@@ -17,5 +17,9 @@
 Thumbs.db
 *.log
 
+# Node preview dependencies
+/node_modules/
+
 # Platform / workspace metadata
+.aistudio/
 metadata.json

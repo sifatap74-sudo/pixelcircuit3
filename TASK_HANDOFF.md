@@ -52,20 +52,20 @@ Update 3 (Physical Dimensions & Breadboard Footprints) is complete, compiled wit
 3. Claim one small self-contained task from `ROADMAP.md` before modifying code.
 
 ## 9. Known issues and warnings
-- **No `.git` / GitHub Remote**: Separate AI Studio accounts cannot pull or see these files until pushed to a shared GitHub repository.
+- **No GitHub `origin` Remote**: Local `.git` is initialized on `main`, but separate AI Studio accounts cannot pull or see these files until a GitHub `origin` remote is added and pushed.
 - **Outdated `README.md`**: `README.md` still reflects an older pre-thermal/pre-regulator/pre-Uno/pre-variants feature set.
 - **Shared File Bottleneck**: `src/main.rs` (~3,969 lines) must only be edited by one account at a time.
 - **Secrets Rule**: Never inspect or commit `.env`, `.env.*`, tokens, or credentials.
 
 ## 10. Git synchronization
-- **Repository URL**: *Unconfigured (no `.git` repository or `origin` remote in `/app/applet`)*
-- **Current branch**: *N/A (not a git repository)*
-- **Latest local commit**: *None (not initialized)*
+- **Repository URL**: *Unconfigured (local `.git` initialized; no `origin` remote added yet)*
+- **Current branch**: `main`
+- **Latest local commit**: Initial baseline commit on `main` (local workspace snapshot incl. Update 3)
 - **Latest remote commit**: *Not checked (no remote configured)*
-- **Working-tree status**: Unsynchronized local files on disk (`.git` missing; `target/` must stay excluded).
-- **Committed**: **No**
-- **Pushed**: **No**
-- **Uncommitted / unsynchronized work**: All codebase changes and documentation updates in `/app/applet` exist only in this local workspace.
+- **Working-tree status**: Tracked locally on `main` (`target/`, `node_modules/`, `.aistudio/`, `.env*`, `metadata.json` excluded via `.gitignore`).
+- **Committed**: **Yes (local `main`)**
+- **Pushed**: **No (no `origin` remote configured)**
+- **Uncommitted / unsynchronized work**: Repository history exists locally in `/app/applet/.git` and has not yet been pushed to GitHub.
 
 ## 11. Instructions for the next account
 1. Read `AGENTS.md`, `TASK_HANDOFF.md`, `CURRENT_STATE.md`, `ROADMAP.md`, and `ARCHITECTURE.md` before modifying anything.
