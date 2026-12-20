@@ -711,6 +711,7 @@ fn render_component_inspector(
     // Identity card
     let id_card = Rect::new(x, y, inner_w, 72);
     theme::draw_panel_frame(canvas, id_card, BG_SURFACE, BORDER_SUBTLE)?;
+    theme::fill_rect_color(canvas, Rect::new(x, y, 3, 72), ACCENT_CYAN)?;
 
     let badge = Rect::new(x + 10, y + 10, 46, 24);
     theme::draw_panel_frame(canvas, badge, BG_INPUT, ACCENT_BLUE)?;
@@ -837,11 +838,12 @@ fn render_component_inspector(
 
     let exp_r = Rect::new(x, y, inner_w, 26);
     let exp_id = WidgetId::ExplainComponentBtn;
-    theme::draw_control_box(
+    theme::draw_accent_button(
         canvas,
         exp_r,
         state.hovered_widget == Some(exp_id),
         state.active_widget == Some(exp_id),
+        ACCENT_BLUE,
         state.explain_def_id == Some(comp.def_id),
     )?;
     text_cache.draw(
@@ -1589,7 +1591,7 @@ fn render_component_inspector(
                 let dmg_frac = (comp.damage as f32).clamp(0.0, 1.0);
                 let bar_w = inner_w.saturating_sub(16);
                 let bar_r = Rect::new(x + 8, cy, bar_w, 6);
-                theme::draw_panel_frame(canvas, bar_r, BG_SURFACE, BORDER_SUBTLE)?;
+                theme::draw_panel_frame(canvas, bar_r, BG_PANEL, BORDER_SUBTLE)?;
                 let fill_w = ((bar_w as f32) * dmg_frac).round() as u32;
                 if fill_w > 0 {
                     theme::fill_rect_color(
@@ -2002,19 +2004,25 @@ fn render_component_inspector(
         y += card_h as i32 + 8;
     }
 
-    // Inspector tabs (Parameters | Pinout)
+    // Inspector tabs (Parameters | Pinout) with crisp bottom underline
+    theme::draw_section_rule(canvas, x, y + 25, inner_w as i32)?;
     let tab_w = (inner_w.saturating_sub(4)) / 2;
     for (idx, tab) in InspectorTab::ALL.iter().enumerate() {
-        let tr = Rect::new(x + idx as i32 * (tab_w as i32 + 4), y, tab_w, 26);
+        let tr = Rect::new(x + idx as i32 * (tab_w as i32 + 4), y, tab_w, 25);
         let tid = WidgetId::InspectorTabBtn(*tab);
         let selected = state.inspector_tab == *tab;
-        theme::draw_control_box(
-            canvas,
-            tr,
-            state.hovered_widget == Some(tid),
-            state.active_widget == Some(tid),
-            selected,
-        )?;
+        let hovered = state.hovered_widget == Some(tid);
+        if selected {
+            theme::fill_rect_color(canvas, tr, BG_SURFACE)?;
+            theme::fill_rect_color(
+                canvas,
+                Rect::new(tr.x(), tr.y() + 23, tr.width(), 2),
+                ACCENT_CYAN,
+            )?;
+        } else if hovered {
+            theme::fill_rect_color(canvas, tr, BG_PANEL_HEADER)?;
+        }
+        let (lw, _) = text_cache.measure(fonts, if selected { FontRole::UiBold } else { FontRole::UiRegular }, 11, tab.label())?;
         text_cache.draw(
             canvas,
             fonts,
@@ -2023,16 +2031,16 @@ fn render_component_inspector(
             } else {
                 FontRole::UiRegular
             },
-            12,
-            if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            11,
+            if selected { TEXT_PRIMARY } else if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY },
             tab.label(),
-            tr.x() + 14,
+            tr.x() + (tab_w as i32 - lw as i32) / 2,
             tr.y() + 6,
             frame,
         )?;
         hit_map.push(tr, tid, WidgetAction::SelectInspectorTab(*tab));
     }
-    y += 34;
+    y += 33;
 
     match state.inspector_tab {
         InspectorTab::Parameters => {
@@ -2341,13 +2349,24 @@ fn render_transform_buttons(
             continue;
         }
         let r = Rect::new(bx, y, btn_w, 24);
-        theme::draw_control_box(
-            canvas,
-            r,
-            state.hovered_widget == Some(*id),
-            state.active_widget == Some(*id),
-            false,
-        )?;
+        if idx == 3 {
+            theme::draw_accent_button(
+                canvas,
+                r,
+                state.hovered_widget == Some(*id),
+                state.active_widget == Some(*id),
+                ACCENT_RED,
+                false,
+            )?;
+        } else {
+            theme::draw_control_box(
+                canvas,
+                r,
+                state.hovered_widget == Some(*id),
+                state.active_widget == Some(*id),
+                false,
+            )?;
+        }
         let (tw, _) = text_cache.measure(fonts, FontRole::UiBold, 11, label)?;
         text_cache.draw(
             canvas,

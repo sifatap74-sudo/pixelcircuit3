@@ -166,17 +166,20 @@ pub fn render_library_panel(
     )?;
     hit_map.push(close_rect, close_id, WidgetAction::ToggleDrawer);
 
-    let count_badge = format!("{}", catalog.all().len());
-    let (cw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 11, &count_badge)?;
+    let count_badge = format!("{} parts", catalog.all().len());
+    let (cw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 10, &count_badge)?;
+    let badge_w = cw + 12;
+    let badge_r = Rect::new(close_rect.x() - badge_w as i32 - 6, header_rect.y() + 6, badge_w, 18);
+    theme::draw_panel_frame(canvas, badge_r, BG_INPUT, BORDER_SUBTLE)?;
     text_cache.draw(
         canvas,
         fonts,
         FontRole::MonoRegular,
-        11,
-        TEXT_MUTED,
+        10,
+        TEXT_SECONDARY,
         &count_badge,
-        close_rect.x() - cw as i32 - 8,
-        header_rect.y() + 8,
+        badge_r.x() + 6,
+        badge_r.y() + 3,
         frame,
     )?;
 
@@ -436,11 +439,11 @@ pub fn render_library_panel(
             theme::fill_rect_color(
                 canvas,
                 Rect::new(track_r.x(), track_r.y(), fill_w, track_r.height()),
-                ACCENT_BLUE,
+                ACCENT_CYAN,
             )?;
         }
         let knob_x = track_r.x() + (fill_w as i32).clamp(3, track_w as i32 - 3) - 4;
-        let knob_r = Rect::new(knob_x, btn_y + 2, 8, 14);
+        let knob_r = Rect::new(knob_x, btn_y + 2, 9, 14);
         theme::draw_panel_frame(
             canvas,
             knob_r,
@@ -495,15 +498,21 @@ pub fn render_library_panel(
             theme::fill_rect_color(
                 canvas,
                 cat_rect,
-                if cat_hover { BG_SURFACE } else { BG_PANEL },
+                if cat_hover { BG_SURFACE } else { BG_PANEL_HEADER },
             )?;
-            let chevron = if collapsed { ">" } else { "v" };
+            theme::draw_section_rule(
+                canvas,
+                cat_rect.x(),
+                cat_rect.y() + cat_rect.height() as i32 - 1,
+                cat_rect.width() as i32,
+            )?;
+            let chevron = if collapsed { "+" } else { "-" };
             text_cache.draw(
                 canvas,
                 fonts,
                 FontRole::MonoBold,
                 11,
-                TEXT_MUTED,
+                if cat_hover { ACCENT_CYAN } else { TEXT_MUTED },
                 chevron,
                 cat_rect.x() + 6,
                 cat_rect.y() + 5,
@@ -513,8 +522,8 @@ pub fn render_library_panel(
                 canvas,
                 fonts,
                 FontRole::UiBold,
-                12,
-                TEXT_SECONDARY,
+                11,
+                if cat_hover { TEXT_PRIMARY } else { TEXT_SECONDARY },
                 cat.label(),
                 cat_rect.x() + 20,
                 cat_rect.y() + 5,
@@ -522,6 +531,14 @@ pub fn render_library_panel(
             )?;
             let c_str = format!("{}", items.len());
             let (cw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 10, &c_str)?;
+            let pill_w = cw + 10;
+            let pill_r = Rect::new(
+                cat_rect.x() + cat_rect.width() as i32 - pill_w as i32 - 4,
+                cat_rect.y() + 4,
+                pill_w,
+                16,
+            );
+            theme::draw_panel_frame(canvas, pill_r, BG_INPUT, BORDER_SUBTLE)?;
             text_cache.draw(
                 canvas,
                 fonts,
@@ -529,8 +546,8 @@ pub fn render_library_panel(
                 10,
                 TEXT_MUTED,
                 &c_str,
-                cat_rect.x() + cat_rect.width() as i32 - cw as i32 - 6,
-                cat_rect.y() + 6,
+                pill_r.x() + 5,
+                pill_r.y() + 2,
                 frame,
             )?;
             if let Some(clipped) = cat_rect.intersection(list_rect) {
@@ -581,6 +598,13 @@ pub fn render_library_panel(
                     BORDER_SUBTLE
                 };
                 theme::draw_panel_frame(canvas, row_rect, bg, border)?;
+                if placing || selected {
+                    theme::fill_rect_color(
+                        canvas,
+                        Rect::new(row_rect.x(), row_rect.y() + 1, 3, row_rect.height().saturating_sub(2)),
+                        if placing { ACCENT_CYAN } else { ACCENT_BLUE },
+                    )?;
+                }
 
                 // Isometric miniature illustration badge (enlarged for clear identification)
                 let icon_box = Rect::new(row_rect.x() + 6, row_rect.y() + 5, 54, 40);
@@ -588,7 +612,13 @@ pub fn render_library_panel(
                     canvas,
                     icon_box,
                     BG_INPUT,
-                    if placing { ACCENT_CYAN } else { BORDER_SUBTLE },
+                    if placing {
+                        ACCENT_CYAN
+                    } else if hovered {
+                        BORDER_STRONG
+                    } else {
+                        BORDER_SUBTLE
+                    },
                 )?;
                 sprites.draw_catalog_icon(canvas, def, icon_box)?;
 

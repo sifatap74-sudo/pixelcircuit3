@@ -243,16 +243,17 @@ pub fn render_floating_multimeter(
         state.floating_dmm.h,
     );
 
-    // Drop shadow
+    // Layered drop shadow
+    theme::draw_soft_shadow(canvas, win, 4, 5, 165)?;
+    theme::draw_panel_frame(canvas, win, BG_PANEL, BORDER_STRONG)?;
     theme::fill_rect_color(
         canvas,
-        Rect::new(win.x() + 4, win.y() + 5, win.width(), win.height()),
-        Color::RGBA(0, 0, 0, 140),
+        Rect::new(win.x() + 1, win.y() + 1, win.width().saturating_sub(2), 2),
+        ACCENT_CYAN,
     )?;
-    theme::draw_panel_frame(canvas, win, BG_PANEL, BORDER_STRONG)?;
 
     // Draggable header bar
-    let header = Rect::new(win.x() + 1, win.y() + 1, win.width() - 2, 26);
+    let header = Rect::new(win.x() + 1, win.y() + 3, win.width() - 2, 24);
     theme::fill_rect_color(canvas, header, BG_PANEL_HEADER)?;
     canvas.set_draw_color(BORDER_SUBTLE);
     canvas.draw_line(
@@ -329,7 +330,7 @@ pub fn render_floating_multimeter(
     } else if readout.is_warning {
         ACCENT_AMBER
     } else {
-        Color::RGB(163, 230, 53)
+        ACCENT_GREEN
     };
     text_cache.draw(
         canvas,

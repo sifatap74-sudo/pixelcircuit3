@@ -3,62 +3,56 @@
 > Shared multi-account handoff file. Update after every meaningful development checkpoint and before switching Google AI Studio / Antigravity accounts.
 
 ## 1. Current objective
-Completed **Update 4: Complete Transistor & MOSFET Family Correction** (datasheet-backed BJT/Darlington & N/P-channel MOSFET variants, package-specific pinouts & 3D sprites, $I_C$/$T_j$/Early/body-diode/$C_{iss}$/breakdown physics, `TransistorTelemetry` & Inspector diagnostics, and integration test suite). Ready for user verification or next requested task.
+Completed **Visual Improvement Only — Dark EDA Workbench Theme** across `src/ui/*` and `src/render/{workspace_view,sprites}.rs` with **zero functional changes** (`src/core/`, `src/sim/`, `src/app/`, `src/main.rs`, and `tests/` untouched).
 
 ## 2. Completed work
-- **Catalog, Variants & Pinouts (`src/core/{variants,catalog,topology,electrical,explanations}.rs`)**:
-  - Added `SemiconductorPackage` (`To92`, `To18`, `To126`, `To220`, `To247`, `Sot23`), `BjtVariantProfile`, `MosfetVariantProfile`, and package-specific pin maps (`PIN_BJT_*`, `PIN_MOS_*`).
-  - Expanded `BJT_NPN_VARIANTS` (`0..=8`: `PN2222A`, `BD139`, `TIP31C`, `BC547B`, `BC548B`, `2N3904`, `2N2222A (TO-18)`, `TIP120` Darlington, `MMBT2222A` SOT-23), `BJT_PNP_VARIANTS` (`0..=6`: `2N3906`, `BD140`, `TIP32C`, `BC557B`, `BC558B`, `2N2907A (TO-18)`, `TIP125` Darlington), `MOSFET_N_VARIANTS` (`0..=5`: `IRLZ44N`, `2N7000`, `IRFP260N`, `BS170`, `IRFZ44N`, `2N7002` SOT-23), and added `mosfet_p` (`MOSFET_P_VARIANTS` `0..=1`: `BS250`, `IRF9540N`).
-  - Preserved existing indices `0..=2` and `.pxc` compatibility; synced `beta`, `v_th`, `rds_on`, and `effective_thermal_ratings_for_variant`.
-- **DC & Transient Solver (`src/sim/dc.rs`, `src/sim/transient.rs`)**:
-  - Implemented $I_C$- & $T_j$-dependent $h_{FE}$, Early $V_{AF}$, temperature-shifted $V_{BE}$, dual-junction Darlington (`TIP120`/`TIP125` + `8.12 kOhm` bleeder), N/P-ch MOSFET polarity (`pol = +/-1`), calibrated $R_{DS(on)}(T)@V_{GS(test)}$, directional body diodes (`S->D`/`D->S`), transient $C_{iss}$ gate charging (`mos_gate_prev_v`), `TransistorTelemetry`, and gate-oxide / junction breakdown fault damage.
-- **Sprites & Inspector (`src/render/{sprites,workspace_view}.rs`, `src/ui/inspector_panel.rs`)**:
-  - Added true extruded D-profile `TO-92`, metal-can `TO-18` with emitter tab, `TO-126` slab with rear plate, `TO-220`/`TO-247` tab/bore + striped family markings, and `SOT-23` SMD pads.
-  - Added resolved `part_number`, `TransistorTelemetry` card + red `FAULT:` banner, and `Pkg: <pkg> (<part>)` pinout hint in Inspector.
-- **Regression Suite (`tests/transistor_mosfet_tests.rs`)**: Added 5 integration tests validating BJT $h_{FE}(I_C,T)$/VBE/Early/PNP, `TIP120`/`TIP125` Darlingtons, N/P-MOSFET switching/$R_{DS(on)}(T)$/body diodes, oxide/junction breakdowns + `C_iss` RC delay, and package pinouts/breadboard hole swapping/`.pxc` persistence.
+- **Theme & Controls (`src/ui/theme.rs`, `src/ui/controls.rs`)**: Deep-navy EDA color palette, `draw_soft_shadow`, `draw_group_well`, `draw_section_rule`, `draw_accent_button`, refined control bevels, `4px` recessed slider track, and `render_horizontal_slider_accent`.
+- **Chrome & Library (`src/ui/toolbar.rs`, `src/ui/status_bar.rs`, `src/ui/library_panel.rs`)**: Recessed toolbar tool/swatch wells, active tool cyan underline, green Run button, project-dirty status dot, soft dropdown shadow, status indicator halo, library count pill, category rules & pill counts, left cyan active row strips, and framed icon previews (preserving scroll geometry invariants).
+- **Workspace & Breadboard (`src/render/workspace_view.rs`, `src/render/sprites.rs`)**: Cooler/crisper breadboard ABS palette & rail stripes (zero footprint/hole changes), breadboard designator badge pills, wire specular highlight pass, layered LED ambient glow pools, outer halo on selection outlines, layered tooltip shadows, and glass-like HUD/hint pills.
+- **Instruments, Inspector & Bottom Panel (`src/ui/bench_psu_dock.rs`, `src/ui/inspector_panel.rs`, `src/ui/bottom_panel.rs`, `src/ui/multimeter_window.rs`, `src/ui/explanation_window.rs`)**: 3-column Bench PSU LCD well (`OUT V` | `OUT I` | `POWER`) with cyan/green sliders, Inspector identity stripe + accented `Explain`/`Del` + underlined `Parameters`/`Pinout` tabs, underlined Bottom Panel tabs + recessed `Measurements` wells + glowing Oscilloscope trace + dark Arduino sketch editor gutter, and shadowed/accented floating Multimeter & Explanation windows.
 
 ## 3. Current implementation state
-- **Headless Simulation & Core (`src/lib.rs` -> `core`, `sim`)**: 58 catalog parts (`57` `BUILTIN_DEFS` + `BENCH_POWER_SUPPLY_DEF`), all compile and pass `102/102` integration tests across `22` test files in `tests/`.
-- **Desktop Workbench (`src/main.rs`, `src/app/`, `src/render/`, `src/ui/`)**: Compiles cleanly with `0` warnings and passes `9/9` binary unit tests; pixel-level SDL2 window rendering and live mouse/keyboard events have not been visually inspected inside a graphical X11/Wayland display server in this headless container.
+- **Functional Code (`src/core/`, `src/sim/`, `src/app/`, `src/main.rs`, `tests/`)**: **Untouched** since Update 4 (`111/111` tests passing on prior baseline).
+- **Visual Presentation (`src/ui/*`, `src/render/*`)**: Updated to dark EDA theme matching the reference screenshot direction. **Not yet compiled or visually launched** inside this container due to inaccessible Rust/SDL2 toolchain.
 
 ## 4. Modified files
-- Core & Sim: `src/core/{variants,catalog,topology,electrical,explanations}.rs`, `src/sim/{dc,transient}.rs`
-- Render & UI: `src/render/{sprites,workspace_view}.rs`, `src/ui/inspector_panel.rs`
-- Tests & Docs: `tests/transistor_mosfet_tests.rs`, `CURRENT_STATE.md`, `CHANGELOG.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `TASK_HANDOFF.md`
+- UI: `src/ui/{theme,controls,toolbar,status_bar,library_panel,bench_psu_dock,inspector_panel,bottom_panel,multimeter_window,explanation_window}.rs`
+- Render: `src/render/{workspace_view,sprites}.rs`
+- Docs: `CHANGELOG.md`, `CURRENT_STATE.md`, `TASK_HANDOFF.md`
 
 ## 5. Tests and verification
-- **Executed in current session (`rustc 1.100.1` / `cargo 1.100.1`, `sdl2 2.26.5`, `SDL2_ttf 2.20.1`)**:
-  - `cargo test --all-targets`: **111 / 111 passed** (`0` failed, `0` ignored — `102` integration tests across `22` test suites in `tests/` + `9` unit tests in `src/main.rs`).
-  - `cargo build --bin pixelcircuit`: **Passed with 0 compiler warnings**.
-- **Unverified Runtime Checks**:
-  - Live interactive SDL2 window visual rendering & input (no graphical X11/Wayland session in this headless container).
-  - External `arduino-cli` / `avr-gcc` compilation (`src/sim/mcu_toolchain.rs`).
+- **Executed in current session**:
+  - Static delimiter balance check (Python lexer scan) across all 12 modified `.rs` files: **12/12 OK** (balanced `{}`, `()`, `[]`).
+- **NOT executed (container blocker)**:
+  - `cargo test --all-targets` and `cargo build --bin pixelcircuit` **could not be executed** as `appuser` (`uid=1000`): `/root/.cargo/bin` returns `Permission denied`, `rustc`/`pkg-config` are missing on `PATH`, and `/usr/include/SDL2` is absent.
+  - Prior Update 4 verified baseline (before these visual edits): `111/111` tests passing, `0` warnings.
+- **Unverified Runtime Checks**: Live compilation, unit/integration tests, and interactive SDL2 window pixel inspection on a Rust/SDL2-capable host.
 
 ## 6. Exact stopping point
-Update 4 (Complete Transistor & MOSFET Family Correction) is complete, compiled with `0` warnings, and verified with `111/111` tests passing. Ready for user visual inspection or next update.
+All planned presentation-only visual edits are written and statically delimiter-checked, and root handoff docs are updated. Waiting to be compiled, tested, and visually verified in a Rust + SDL2 environment.
 
 ## 7. Remaining work
-1. **GitHub Repository Setup (Requires User Action)**: Initialize `.git` and connect a shared GitHub remote (`git init`, `git remote add origin <URL>`, initial commit & push) so separate AI Studio imports can synchronize.
-2. **Visual Desktop Verification**: Run `cargo run --bin pixelcircuit` locally on a machine with a display to visually verify the distinct BJT/MOSFET packages (`TO-92`, `TO-18`, `TO-126`, `TO-220`, `TO-247`, `SOT-23`) and Inspector transistor telemetry cards.
-3. **Next Feature/Refactor Work** (see `ROADMAP.md`): Instantaneous time-domain AC waveform integration, `Thermistor`/`ServoActuator`/`mcu_8pin`, or `src/main.rs` controller modularization.
+1. **Build & Test Verification (Required)**: Run `cargo test --all-targets && cargo build --bin pixelcircuit` in an environment with Rust, Cargo, `libsdl2-dev`, and `libsdl2-ttf-dev`.
+2. **Visual Desktop Verification**: Run `cargo run --bin pixelcircuit` on a graphical desktop to inspect layout spacing, contrast, font legibility, Bench PSU card height (`152px`), and breadboard colors.
+3. **GitHub Repository Setup**: Initialize `.git` and connect a shared GitHub remote so separate AI Studio imports can synchronize.
 
 ## 8. Next steps
-1. Initialize/connect GitHub remote if synchronizing across accounts, and check `git status` before starting new work.
-2. Run a quick live GUI smoke test (`cargo run --bin pixelcircuit`) when on a graphical desktop.
-3. Claim one small self-contained task from `ROADMAP.md` before modifying code.
+1. Run `cargo test --all-targets` and `cargo build --bin pixelcircuit` on a Rust/SDL2 host and fix any compiler warnings if present.
+2. Visually inspect the updated workbench in SDL2.
+3. Initialize/connect GitHub remote if synchronizing across accounts.
 
 ## 9. Known issues and warnings
-- **No `.git` Repository or GitHub `origin` Remote**: No `.git` directory exists in `/app/applet` (verified via `git status`), so all changes currently exist only in this local workspace until initialized and pushed to GitHub.
-- **Outdated `README.md`**: `README.md` still reflects an older pre-thermal/pre-regulator/pre-Uno/pre-variants feature set.
-- **Shared File Bottleneck**: `src/main.rs` (~3,969 lines) must only be edited by one account at a time.
-- **Secrets Rule**: Never inspect or commit `.env`, `.env.*`, tokens, or credentials.
+- **Toolchain Blocker in Container**: `appuser` cannot access `/root/.cargo/bin` and lacks `/usr/include/SDL2`; edits were statically audited manually rather than compiled.
+- **No `.git` Repository or GitHub `origin` Remote**: No `.git` directory exists in `/app/applet` (verified via `git status`).
+- **Outdated `README.md`**: `README.md` still reflects an older feature set.
+- **Shared File Bottleneck**: `src/main.rs` (~3,969 lines) was untouched in this pass.
 
 ## 10. Git synchronization
 - **Repository URL**: *Unconfigured (no `.git` directory or `origin` remote in `/app/applet`)*
 - **Current branch**: *N/A (no `.git` initialized)*
 - **Latest local commit**: *None*
 - **Latest remote commit**: *None*
-- **Working-tree status**: Unsynchronized local workspace containing Update 4 changes.
+- **Working-tree status**: Unsynchronized local workspace containing Update 4 + 2026-12-20 visual overhaul changes.
 - **Committed**: **No (no `.git` repository present)**
 - **Pushed**: **No**
 - **Uncommitted / unsynchronized work**: All files in `/app/applet` are local-only.

@@ -9,8 +9,8 @@ use crate::render::text_cache::{FontBank, FontRole, TextCache};
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::theme::{
     self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, BG_DROPDOWN,
-    BG_INPUT, BG_PANEL, BG_PANEL_HEADER, BG_SURFACE_HOVER, BORDER_STRONG, BORDER_SUBTLE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_INPUT, BG_PANEL, BG_PANEL_HEADER, BG_SELECTED, BG_SURFACE_HOVER, BORDER_STRONG,
+    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 pub fn menu_items(menu: TopMenu) -> &'static [&'static str] {
@@ -71,8 +71,7 @@ pub fn render_title_bar(
 
     // Brand emblem + PixelCircuit title
     let emblem = Rect::new(x, y + 1, 18, 18);
-    theme::fill_rect_color(canvas, emblem, crate::ui::theme::BG_SELECTED)?;
-    theme::draw_rect_color(canvas, emblem, ACCENT_BLUE)?;
+    theme::draw_panel_frame(canvas, emblem, BG_SELECTED, ACCENT_CYAN)?;
     canvas.set_draw_color(ACCENT_CYAN);
     let cx = emblem.x() + 9;
     let cy = emblem.y() + 9;
@@ -80,6 +79,8 @@ pub fn render_title_bar(
     canvas.draw_line(Point::new(cx + 5, cy), Point::new(cx, cy + 4))?;
     canvas.draw_line(Point::new(cx, cy + 4), Point::new(cx - 5, cy))?;
     canvas.draw_line(Point::new(cx - 5, cy), Point::new(cx, cy - 4))?;
+    canvas.set_draw_color(TEXT_PRIMARY);
+    canvas.draw_rect(Rect::new(cx - 1, cy - 1, 2, 2))?;
     x += 25;
 
     let (bw, _) = text_cache.draw(
@@ -135,11 +136,29 @@ pub fn render_title_bar(
     // Centered current project name badge
     let proj_label = state.project_display_name();
     let (pw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 11, &proj_label)?;
-    let badge_w = pw as i32 + 20;
+    let badge_w = pw as i32 + 28;
     let badge_x = title_rect.x() + (title_rect.width() as i32 - badge_w) / 2;
     if badge_x > x + 16 && badge_x + badge_w < title_rect.x() + title_rect.width() as i32 - 120 {
         let proj_rect = Rect::new(badge_x, title_rect.y() + 5, badge_w as u32, 22);
-        theme::draw_panel_frame(canvas, proj_rect, BG_INPUT, BORDER_SUBTLE)?;
+        theme::draw_panel_frame(
+            canvas,
+            proj_rect,
+            BG_INPUT,
+            if state.dirty_project {
+                ACCENT_AMBER
+            } else {
+                BORDER_SUBTLE
+            },
+        )?;
+        theme::fill_rect_color(
+            canvas,
+            Rect::new(proj_rect.x() + 8, proj_rect.y() + 8, 5, 5),
+            if state.dirty_project {
+                ACCENT_AMBER
+            } else {
+                ACCENT_GREEN
+            },
+        )?;
         text_cache.draw(
             canvas,
             fonts,
@@ -151,7 +170,7 @@ pub fn render_title_bar(
                 TEXT_SECONDARY
             },
             &proj_label,
-            proj_rect.x() + 10,
+            proj_rect.x() + 18,
             proj_rect.y() + 4,
             frame,
         )?;
@@ -177,6 +196,11 @@ pub fn render_toolbar(
     canvas.draw_line(
         Point::new(bar_rect.x(), bottom_y),
         Point::new(bar_rect.x() + bar_rect.width() as i32, bottom_y),
+    )?;
+    canvas.set_draw_color(Color::RGBA(255, 255, 255, 10));
+    canvas.draw_line(
+        Point::new(bar_rect.x(), bar_rect.y()),
+        Point::new(bar_rect.x() + bar_rect.width() as i32, bar_rect.y()),
     )?;
 
     let mut x = bar_rect.x() + 10;
@@ -214,74 +238,97 @@ pub fn render_toolbar(
     // Reserve right side for Lock + Stress + DMM + Run/Step/Reset + Grid + Zoom
     let right_reserved = bar_rect.x() + bar_rect.width() as i32 - 615;
 
-    // Workspace tools cluster
+    // Workspace tools cluster inside a subtle recessed well
+    let mut tool_widths = Vec::with_capacity(ToolMode::ALL.len());
+    let mut tool_cluster_w = 0i32;
     for tool in ToolMode::ALL {
         let label = format!("{} [{}]", tool.label(), tool.shortcut());
         let (tw, _) = text_cache.measure(fonts, FontRole::UiRegular, 12, &label)?;
         let btn_w = tw as i32 + 14;
-        if x + btn_w > right_reserved {
+        if x + tool_cluster_w + btn_w + 6 > right_reserved {
             break;
         }
-        let rect = Rect::new(x, y, btn_w as u32, 25);
-        let id = WidgetId::Tool(tool);
-        let selected = state.active_tool == tool && state.placement_def_id.is_none();
-        let hovered = state.hovered_widget == Some(id);
-        let active = state.active_widget == Some(id);
-        theme::draw_control_box(canvas, rect, hovered, active, selected)?;
-        text_cache.draw(
-            canvas,
-            fonts,
+        tool_widths.push((tool, label, btn_w));
+        tool_cluster_w += btn_w + 3;
+    }
+    if !tool_widths.is_empty() {
+        let well_w = (tool_cluster_w + 3).max(1) as u32;
+        theme::draw_group_well(canvas, Rect::new(x - 3, y - 2, well_w, 29))?;
+        for (tool, label, btn_w) in tool_widths {
+            let rect = Rect::new(x, y, btn_w as u32, 25);
+            let id = WidgetId::Tool(tool);
+            let selected = state.active_tool == tool && state.placement_def_id.is_none();
+            let hovered = state.hovered_widget == Some(id);
+            let active = state.active_widget == Some(id);
+            theme::draw_control_box(canvas, rect, hovered, active, selected)?;
             if selected {
-                FontRole::UiBold
-            } else {
-                FontRole::UiRegular
-            },
-            12,
-            if selected {
-                TEXT_PRIMARY
-            } else {
-                TEXT_SECONDARY
-            },
-            &label,
-            x + 7,
-            y + 5,
-            frame,
-        )?;
-        hit_map.push(rect, id, WidgetAction::SelectTool(tool));
-        x += btn_w + 4;
+                theme::fill_rect_color(
+                    canvas,
+                    Rect::new(rect.x() + 2, rect.y() + rect.height() as i32 - 2, rect.width().saturating_sub(4), 2),
+                    ACCENT_CYAN,
+                )?;
+            }
+            text_cache.draw(
+                canvas,
+                fonts,
+                if selected {
+                    FontRole::UiBold
+                } else {
+                    FontRole::UiRegular
+                },
+                12,
+                if selected {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_SECONDARY
+                },
+                &label,
+                x + 7,
+                y + 5,
+                frame,
+            )?;
+            hit_map.push(rect, id, WidgetAction::SelectTool(tool));
+            x += btn_w + 3;
+        }
+        x += 4;
     }
 
-    // Compact wire-color swatches when space permits
-    let swatches_w = (WireColor::ALL.len() as i32) * 20 + 16;
+    // Compact wire-color swatches framed inside a subtle recessed well
+    let swatches_w = (WireColor::ALL.len() as i32) * 20 + 22;
     if x + swatches_w < right_reserved {
-        x += 4;
         draw_divider(canvas, x, bar_rect.y() + 8, bar_rect.height() as i32 - 16)?;
         x += 8;
+        let well_r = Rect::new(x - 4, y - 2, (WireColor::ALL.len() as u32) * 20 + 6, 29);
+        theme::draw_group_well(canvas, well_r)?;
         for (idx, wc) in WireColor::ALL.iter().enumerate() {
             let sr = Rect::new(x, y + 4, 17, 17);
             let id = WidgetId::WireColorBtn(idx);
             let (r, g, b) = wc.rgb();
             let selected = state.active_wire_color == *wc;
             let hovered = state.hovered_widget == Some(id);
+            if selected {
+                theme::draw_rect_color(
+                    canvas,
+                    Rect::new(sr.x() - 2, sr.y() - 2, 21, 21),
+                    ACCENT_CYAN,
+                )?;
+            } else if hovered {
+                theme::draw_rect_color(
+                    canvas,
+                    Rect::new(sr.x() - 1, sr.y() - 1, 19, 19),
+                    TEXT_PRIMARY,
+                )?;
+            }
             theme::fill_rect_color(canvas, sr, Color::RGB(r, g, b))?;
             theme::draw_rect_color(
                 canvas,
                 sr,
                 if selected {
                     TEXT_PRIMARY
-                } else if hovered {
-                    ACCENT_CYAN
                 } else {
-                    BORDER_STRONG
+                    Color::RGBA(0, 0, 0, 120)
                 },
             )?;
-            if selected {
-                theme::draw_rect_color(
-                    canvas,
-                    Rect::new(sr.x() + 1, sr.y() + 1, 15, 15),
-                    BG_PANEL,
-                )?;
-            }
             hit_map.push(sr, id, WidgetAction::SelectWireColor(idx));
             x += 20;
         }
@@ -397,11 +444,17 @@ pub fn render_toolbar(
     };
     let run_rect = Rect::new(rx - 64, y, 64, 25);
     let run_id = WidgetId::SimRunToggle;
-    theme::draw_control_box(
+    let run_accent = match state.sim_status {
+        SimStatus::Running => ACCENT_GREEN,
+        SimStatus::Paused => ACCENT_AMBER,
+        SimStatus::Ready => ACCENT_GREEN,
+    };
+    theme::draw_accent_button(
         canvas,
         run_rect,
         state.hovered_widget == Some(run_id),
         state.active_widget == Some(run_id),
+        run_accent,
         state.sim_status == SimStatus::Running,
     )?;
     let dot_color = match state.sim_status {
@@ -581,11 +634,7 @@ pub fn render_active_dropdown(
         drop_h,
     );
 
-    theme::fill_rect_color(
-        canvas,
-        Rect::new(drop_rect.x() + 3, drop_rect.y() + 3, drop_w, drop_h),
-        Color::RGBA(0, 0, 0, 120),
-    )?;
+    theme::draw_soft_shadow(canvas, drop_rect, 3, 4, 150)?;
     theme::draw_panel_frame(canvas, drop_rect, BG_DROPDOWN, BORDER_STRONG)?;
 
     for (idx, item) in items.iter().enumerate() {

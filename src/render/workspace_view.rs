@@ -82,6 +82,16 @@ pub fn render_workspace(
         } else {
             bb.designator.clone()
         };
+        let tag_x = bx - 18;
+        let tag_y = by - (14.0 * camera.zoom).round() as i32;
+        let (tw, th) = text_cache.measure(fonts, FontRole::MonoBold, 10, &bb_tag)?;
+        let tag_r = Rect::new(tag_x - 5, tag_y - 2, tw + 10, th + 4);
+        theme::fill_rect_color(canvas, tag_r, Color::RGBA(11, 16, 26, 210))?;
+        theme::draw_rect_color(
+            canvas,
+            tag_r,
+            if bb.locked { ACCENT_AMBER } else { BORDER_SUBTLE },
+        )?;
         text_cache.draw(
             canvas,
             fonts,
@@ -89,8 +99,8 @@ pub fn render_workspace(
             10,
             if bb.locked { ACCENT_AMBER } else { TEXT_SECONDARY },
             &bb_tag,
-            bx - 18,
-            by - (14.0 * camera.zoom).round() as i32,
+            tag_x,
+            tag_y,
             frame,
         )?;
     }
@@ -131,12 +141,26 @@ pub fn render_workspace(
             screen_pts.push((sx, sy - (z_lift * camera.zoom).round() as i32));
         }
 
-        draw_thick_polyline(canvas, &screen_pts, Color::RGBA(10, 12, 18, 225), selected || hovered, true)?;
+        draw_thick_polyline(canvas, &screen_pts, Color::RGBA(5, 8, 16, 235), selected || hovered, true)?;
         draw_thick_polyline(canvas, &screen_pts, line_color, selected || hovered, false)?;
+        // Subtle top-left specular highlight along insulated jumper wires
+        let spec_col = Color::RGBA(
+            line_color.r.saturating_add(58),
+            line_color.g.saturating_add(58),
+            line_color.b.saturating_add(58),
+            if selected { 155 } else { 90 },
+        );
+        canvas.set_draw_color(spec_col);
+        for seg in screen_pts.windows(2) {
+            canvas.draw_line(
+                Point::new(seg[0].0, seg[0].1 - 1),
+                Point::new(seg[1].0, seg[1].1 - 1),
+            )?;
+        }
 
         // Clean endpoint solder dots (keep terminal pins visible around them)
         for &(ex, ey) in &[screen_pts[0], screen_pts[screen_pts.len() - 1]] {
-            theme::fill_rect_color(canvas, Rect::new(ex - 3, ey - 3, 6, 6), Color::RGBA(10, 12, 18, 220))?;
+            theme::fill_rect_color(canvas, Rect::new(ex - 4, ey - 4, 8, 8), Color::RGBA(6, 10, 18, 225))?;
             theme::fill_rect_color(canvas, Rect::new(ex - 2, ey - 2, 4, 4), line_color)?;
         }
     }
@@ -246,18 +270,26 @@ pub fn render_workspace(
         let body_bounds = resolved.world_body_bounds_f(comp.origin, comp.rotation);
         let total_bounds = resolved.world_total_bounds_f(comp.origin, comp.rotation);
 
-        // Subtle ambient light pool when an LED is energized by real simulated current
+        // Layered ambient light pool when an LED is energized by real simulated current
         if let ElectricalModelKind::Led(led_color) = def.electrical.model {
             if led_brightness > 0.02 {
                 let (cx, cy) = body_bounds.center();
                 let (lx, ly) = camera.world_to_screen(cx, cy, viewport);
                 let (lr, lg, lb) = led_color.rgba();
-                let rad = ((12.0 + led_brightness.min(1.3) * 11.0) * camera.zoom.clamp(0.7, 1.5)) as i32;
-                let a = (led_brightness.min(1.2) * 34.0) as u8;
+                let base_y = ly - lift_px - (9.0 * camera.zoom) as i32;
+                let outer_r = ((18.0 + led_brightness.min(1.3) * 16.0) * camera.zoom.clamp(0.7, 1.5)) as i32;
+                let inner_r = ((10.0 + led_brightness.min(1.3) * 8.0) * camera.zoom.clamp(0.7, 1.5)) as i32;
+                let outer_a = (led_brightness.min(1.2) * 20.0) as u8;
+                let inner_a = (led_brightness.min(1.2) * 38.0) as u8;
                 theme::fill_rect_color(
                     canvas,
-                    Rect::new(lx - rad, ly - lift_px - (9.0 * camera.zoom) as i32 - rad / 2, (rad * 2) as u32, rad as u32),
-                    Color::RGBA(lr, lg, lb, a),
+                    Rect::new(lx - outer_r, base_y - outer_r / 2, (outer_r * 2) as u32, outer_r as u32),
+                    Color::RGBA(lr, lg, lb, outer_a),
+                )?;
+                theme::fill_rect_color(
+                    canvas,
+                    Rect::new(lx - inner_r, base_y - inner_r / 2, (inner_r * 2) as u32, inner_r as u32),
+                    Color::RGBA(lr, lg, lb, inner_a),
                 )?;
             }
         }
@@ -414,7 +446,8 @@ pub fn render_workspace(
                 let box_w = tw + 10;
                 let box_h = th + 6;
                 let box_r = Rect::new(scx - (box_w as i32) / 2, pill_y - box_h as i32, box_w, box_h);
-                theme::fill_rect_color(canvas, box_r, Color::RGBA(13, 17, 25, 232))?;
+                theme::draw_soft_shadow(canvas, box_r, 1, 2, 120)?;
+                theme::fill_rect_color(canvas, box_r, Color::RGBA(11, 16, 26, 238))?;
                 theme::draw_rect_color(canvas, box_r, border_col)?;
                 text_cache.draw(
                     canvas,
@@ -534,7 +567,8 @@ pub fn render_workspace(
                     let bx = (px + 10).clamp(viewport.x() + 4, viewport.x() + viewport.width() as i32 - bw as i32 - 4);
                     let by = (py - bh as i32 - 6).max(viewport.y() + 4);
                     let br = Rect::new(bx, by, bw, bh);
-                    theme::fill_rect_color(canvas, br, Color::RGBA(14, 18, 28, 240))?;
+                    theme::draw_soft_shadow(canvas, br, 1, 2, 120)?;
+                    theme::fill_rect_color(canvas, br, Color::RGBA(11, 16, 26, 244))?;
                     theme::draw_rect_color(canvas, br, ACCENT_CYAN)?;
                     text_cache.draw(
                         canvas,
@@ -729,7 +763,8 @@ pub fn render_workspace(
     let (hud_tw, _) = text_cache.measure(fonts, FontRole::MonoRegular, 11, &hud_text)?;
     let hud_w = (hud_tw + 20).min(viewport.width().saturating_sub(24));
     let hud_rect = Rect::new(viewport.x() + 12, viewport.y() + 10, hud_w, 26);
-    theme::fill_rect_color(canvas, hud_rect, Color::RGBA(20, 24, 32, 224))?;
+    theme::draw_soft_shadow(canvas, hud_rect, 2, 2, 110)?;
+    theme::fill_rect_color(canvas, hud_rect, Color::RGBA(13, 20, 34, 232))?;
     theme::draw_rect_color(
         canvas,
         hud_rect,
@@ -737,6 +772,15 @@ pub fn render_workspace(
             ACCENT_AMBER
         } else {
             BORDER_SUBTLE
+        },
+    )?;
+    theme::fill_rect_color(
+        canvas,
+        Rect::new(hud_rect.x() + 1, hud_rect.y() + 1, 2, hud_rect.height().saturating_sub(2)),
+        if state.movement_locked {
+            ACCENT_AMBER
+        } else {
+            ACCENT_CYAN
         },
     )?;
     text_cache.draw(
@@ -750,26 +794,30 @@ pub fn render_workspace(
             TEXT_SECONDARY
         },
         &hud_text,
-        hud_rect.x() + 9,
+        hud_rect.x() + 10,
         hud_rect.y() + 6,
         frame,
     )?;
 
-    // Bottom-right navigation hint.
+    // Bottom-right navigation hint pill.
     let hint = "Click: Select/Place  |  W: Wire  |  X/R: Rotate  |  Del: Delete  |  Right-drag: Pan  |  Scroll: Zoom";
-    let (hw, _) = text_cache.measure(fonts, FontRole::UiRegular, 11, hint)?;
-    let hint_x = viewport.x() + viewport.width() as i32 - hw as i32 - 14;
-    let hint_y = viewport.y() + viewport.height() as i32 - 22;
+    let (hw, hh) = text_cache.measure(fonts, FontRole::UiRegular, 10, hint)?;
+    let hint_w = hw + 14;
+    let hint_x = viewport.x() + viewport.width() as i32 - hint_w as i32 - 12;
+    let hint_y = viewport.y() + viewport.height() as i32 - hh as i32 - 14;
     if hint_x > viewport.x() + 10 {
+        let hint_r = Rect::new(hint_x, hint_y, hint_w, hh + 6);
+        theme::fill_rect_color(canvas, hint_r, Color::RGBA(11, 16, 26, 200))?;
+        theme::draw_rect_color(canvas, hint_r, BORDER_SUBTLE)?;
         text_cache.draw(
             canvas,
             fonts,
             FontRole::UiRegular,
-            11,
+            10,
             TEXT_MUTED,
             hint,
-            hint_x,
-            hint_y,
+            hint_x + 7,
+            hint_y + 3,
             frame,
         )?;
     }
@@ -946,11 +994,23 @@ fn draw_iso_bounds_outline_f(
     let p1 = camera.world_to_screen(x1, y0, viewport);
     let p2 = camera.world_to_screen(x1, y1, viewport);
     let p3 = camera.world_to_screen(x0, y1, viewport);
+    let q0 = Point::new(p0.0, p0.1 - lift_px);
+    let q1 = Point::new(p1.0, p1.1 - lift_px);
+    let q2 = Point::new(p2.0, p2.1 - lift_px);
+    let q3 = Point::new(p3.0, p3.1 - lift_px);
+    // Soft outer halo for crisp high-contrast selection visibility over bright breadboards.
+    canvas.set_draw_color(Color::RGBA(color.r, color.g, color.b, 85));
+    for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        canvas.draw_line(Point::new(q0.x + ox, q0.y + oy), Point::new(q1.x + ox, q1.y + oy))?;
+        canvas.draw_line(Point::new(q1.x + ox, q1.y + oy), Point::new(q2.x + ox, q2.y + oy))?;
+        canvas.draw_line(Point::new(q2.x + ox, q2.y + oy), Point::new(q3.x + ox, q3.y + oy))?;
+        canvas.draw_line(Point::new(q3.x + ox, q3.y + oy), Point::new(q0.x + ox, q0.y + oy))?;
+    }
     canvas.set_draw_color(color);
-    canvas.draw_line(Point::new(p0.0, p0.1 - lift_px), Point::new(p1.0, p1.1 - lift_px))?;
-    canvas.draw_line(Point::new(p1.0, p1.1 - lift_px), Point::new(p2.0, p2.1 - lift_px))?;
-    canvas.draw_line(Point::new(p2.0, p2.1 - lift_px), Point::new(p3.0, p3.1 - lift_px))?;
-    canvas.draw_line(Point::new(p3.0, p3.1 - lift_px), Point::new(p0.0, p0.1 - lift_px))?;
+    canvas.draw_line(q0, q1)?;
+    canvas.draw_line(q1, q2)?;
+    canvas.draw_line(q2, q3)?;
+    canvas.draw_line(q3, q0)?;
     Ok(())
 }
 

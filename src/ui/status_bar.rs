@@ -40,6 +40,11 @@ pub fn render_status_bar(
     };
     theme::fill_rect_color(
         canvas,
+        Rect::new(bar_rect.x() + 10, bar_rect.y() + 7, 10, 10),
+        sdl2::pixels::Color::RGBA(dot_color.r, dot_color.g, dot_color.b, 48),
+    )?;
+    theme::fill_rect_color(
+        canvas,
         Rect::new(bar_rect.x() + 12, bar_rect.y() + 9, 6, 6),
         dot_color,
     )?;

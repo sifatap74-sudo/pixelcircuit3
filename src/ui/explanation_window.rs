@@ -77,7 +77,7 @@ pub fn render_explanation_window(
 
     // Dim backdrop captures clicks outside card to close modal cleanly
     let full_rect = Rect::new(0, 0, win_w.max(1), win_h.max(1));
-    theme::fill_rect_color(canvas, full_rect, Color::RGBA(8, 12, 18, 165))?;
+    theme::fill_rect_color(canvas, full_rect, Color::RGBA(4, 7, 14, 185))?;
     hit_map.push(
         full_rect,
         WidgetId::ExplainBackdrop,
@@ -85,13 +85,19 @@ pub fn render_explanation_window(
     );
 
     let win_r = explanation_modal_rect(win_w, win_h);
+    theme::draw_soft_shadow(canvas, win_r, 5, 6, 175)?;
     theme::draw_panel_frame(canvas, win_r, BG_PANEL, BORDER_STRONG)?;
+    theme::fill_rect_color(
+        canvas,
+        Rect::new(win_r.x() + 1, win_r.y() + 1, win_r.width().saturating_sub(2), 2),
+        ACCENT_CYAN,
+    )?;
     // Swallow clicks inside the modal body so clicking blank card space doesn't close it
     hit_map.push(win_r, WidgetId::ExplainBackdrop, WidgetAction::OpenComponentExplanation);
 
     // Header
     let header_h = 46u32;
-    let header_r = Rect::new(win_r.x() + 1, win_r.y() + 1, win_r.width() - 2, header_h);
+    let header_r = Rect::new(win_r.x() + 1, win_r.y() + 3, win_r.width() - 2, header_h - 2);
     theme::fill_rect_color(canvas, header_r, BG_PANEL_HEADER)?;
     canvas.set_draw_color(BORDER_SUBTLE);
     canvas.draw_line(

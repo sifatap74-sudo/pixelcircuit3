@@ -45,20 +45,24 @@ pub fn render_bottom_panel(
         ),
     )?;
 
-    let mut tx = header.x() + 8;
+    let mut tx = header.x() + 10;
     for tab in BottomTab::ALL {
         let label = tab.label();
         let (tw, _) = text_cache.measure(fonts, FontRole::UiBold, 11, label)?;
-        let tab_r = Rect::new(tx, header.y() + 4, tw + 20, 22);
+        let tab_r = Rect::new(tx, header.y() + 1, tw + 20, PANEL_HEADER_HEIGHT as u32 - 2);
         let id = WidgetId::BottomTabBtn(tab);
         let selected = state.bottom_tab == tab;
-        theme::draw_control_box(
-            canvas,
-            tab_r,
-            state.hovered_widget == Some(id),
-            state.active_widget == Some(id),
-            selected,
-        )?;
+        let hovered = state.hovered_widget == Some(id);
+        if selected {
+            theme::fill_rect_color(canvas, tab_r, BG_PANEL)?;
+            theme::fill_rect_color(
+                canvas,
+                Rect::new(tab_r.x(), tab_r.y() + tab_r.height() as i32 - 2, tab_r.width(), 2),
+                ACCENT_CYAN,
+            )?;
+        } else if hovered {
+            theme::fill_rect_color(canvas, tab_r, BG_SURFACE)?;
+        }
         text_cache.draw(
             canvas,
             fonts,
@@ -70,16 +74,18 @@ pub fn render_bottom_panel(
             11,
             if selected {
                 TEXT_PRIMARY
+            } else if hovered {
+                TEXT_PRIMARY
             } else {
                 TEXT_SECONDARY
             },
             label,
             tab_r.x() + 10,
-            tab_r.y() + 4,
+            tab_r.y() + 7,
             frame,
         )?;
         hit_map.push(tab_r, id, WidgetAction::SelectBottomTab(tab));
-        tx += tab_r.width() as i32 + 6;
+        tx += tab_r.width() as i32 + 2;
     }
 
     if state.bottom_tab == BottomTab::Console {
@@ -438,22 +444,24 @@ fn render_measurements_tab(
             }
         }
 
+        let val_well = Rect::new(cx + 10, cy + 25, card_w.saturating_sub(18), 26);
+        theme::draw_panel_frame(canvas, val_well, BG_INPUT, BORDER_SUBTLE)?;
         text_cache.draw(
             canvas,
             fonts,
             FontRole::MonoBold,
-            15,
-            TEXT_PRIMARY,
+            14,
+            if i == 0 { ACCENT_CYAN } else { TEXT_PRIMARY },
             val,
-            cx + 12,
-            cy + 28,
+            val_well.x() + 8,
+            val_well.y() + 4,
             frame,
         )?;
         text_cache.draw(
             canvas,
             fonts,
             FontRole::UiRegular,
-            11,
+            10,
             TEXT_SECONDARY,
             sub,
             cx + 12,
@@ -481,9 +489,9 @@ fn render_oscilloscope_tab(
         body.width().saturating_sub(20),
         body.height().saturating_sub(16),
     );
-    theme::draw_panel_frame(canvas, scope, BG_INPUT, BORDER_SUBTLE)?;
+    theme::draw_panel_frame(canvas, scope, Color::RGBA(8, 13, 22, 255), BORDER_SUBTLE)?;
 
-    canvas.set_draw_color(Color::RGBA(30, 44, 42, 255));
+    canvas.set_draw_color(Color::RGBA(22, 36, 52, 255));
     let divs_x = 10;
     let divs_y = 4;
     for i in 1..divs_x {
@@ -502,7 +510,7 @@ fn render_oscilloscope_tab(
     }
 
     let mid_y = scope.y() + scope.height() as i32 / 2;
-    canvas.set_draw_color(Color::RGBA(52, 74, 72, 255));
+    canvas.set_draw_color(Color::RGBA(36, 66, 88, 255));
     canvas.draw_line(
         Point::new(scope.x() + 2, mid_y),
         Point::new(scope.x() + scope.width() as i32 - 3, mid_y),
@@ -516,8 +524,7 @@ fn render_oscilloscope_tab(
         let t_start = t_end - total_span_sec;
         let px_per_div_y = (scope.height() as f64 - 8.0) / divs_y as f64;
 
-        canvas.set_draw_color(ACCENT_CYAN);
-        let mut prev: Option<(i32, i32)> = None;
+        let mut trace_pts: Vec<(i32, i32)> = Vec::new();
         for &(t, v) in &buf.samples {
             if t < t_start {
                 continue;
@@ -529,12 +536,23 @@ fn render_oscilloscope_tab(
                 .round()
                 .clamp((scope.y() + 2) as f64, (scope.y() + scope.height() as i32 - 3) as f64)
                 as i32;
+            trace_pts.push((sx, sy));
+        }
 
-            if let Some((px0, py0)) = prev {
-                canvas.draw_line(Point::new(px0, py0), Point::new(sx, sy))?;
-                canvas.draw_line(Point::new(px0, py0 + 1), Point::new(sx, sy + 1))?;
-            }
-            prev = Some((sx, sy));
+        // Subtle phosphor glow behind the trace
+        canvas.set_draw_color(Color::RGBA(ACCENT_CYAN.r, ACCENT_CYAN.g, ACCENT_CYAN.b, 55));
+        for seg in trace_pts.windows(2) {
+            let (px0, py0) = seg[0];
+            let (sx, sy) = seg[1];
+            canvas.draw_line(Point::new(px0, py0 - 1), Point::new(sx, sy - 1))?;
+            canvas.draw_line(Point::new(px0, py0 + 2), Point::new(sx, sy + 2))?;
+        }
+        canvas.set_draw_color(ACCENT_CYAN);
+        for seg in trace_pts.windows(2) {
+            let (px0, py0) = seg[0];
+            let (sx, sy) = seg[1];
+            canvas.draw_line(Point::new(px0, py0), Point::new(sx, sy))?;
+            canvas.draw_line(Point::new(px0, py0 + 1), Point::new(sx, sy + 1))?;
         }
     } else {
         canvas.set_draw_color(ACCENT_CYAN);
@@ -897,8 +915,14 @@ fn render_arduino_tab(
     theme::draw_panel_frame(
         canvas,
         ed_r,
-        BG_SURFACE,
+        Color::RGBA(9, 14, 24, 255),
         if ed_focus { BORDER_FOCUS } else { BORDER_SUBTLE },
+    )?;
+    // Subtle line-number gutter backdrop
+    theme::fill_rect_color(
+        canvas,
+        Rect::new(ed_r.x() + 1, ed_r.y() + 1, 29, ed_h.saturating_sub(2)),
+        BG_PANEL_HEADER,
     )?;
     hit_map.push(
         ed_r,

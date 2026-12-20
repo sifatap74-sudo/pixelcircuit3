@@ -2,25 +2,25 @@
 
 > **Quick-update snapshot** for all Google Antigravity / AI Studio accounts. Keep synchronized with `TASK_HANDOFF.md` at the end of every development session.
 
-- **Last Updated**: `2026-12-14` (Update 4: Complete Transistor & MOSFET Family Correction)
+- **Last Updated**: `2026-12-20` (Visual Improvement Only — Dark EDA Workbench Theme; **not yet compiled/tested in this unprivileged container**)
 - **Crate Version**: `0.1.0` (`Cargo.toml`)
-- **Last Verified Toolchain**: `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` with `sdl2 2.26.5` & `SDL2_ttf 2.20.1` (`pkg-config`)
+- **Last Verified Toolchain**: `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` with `sdl2 2.26.5` & `SDL2_ttf 2.20.1` (`pkg-config`) — *last verified on Update 4; currently inaccessible to `appuser` in this container*
 - **Version Control Status**: **No `.git` repository or GitHub `origin` remote is configured in `/app/applet`** (verified directly; unsynchronized local workspace).
-- **Active / Claimed Work**: *None currently claimed (Update 4 complete; awaiting next user instruction).*
+- **Active / Claimed Work**: *None currently claimed (presentation-only visual overhaul applied to `src/ui/*` and `src/render/*`; needs `cargo test` / `cargo build` and live SDL2 visual verification on a Rust/SDL2 host).*
 
 ---
 
 ## 1. Verified Build & Test Baseline
 
-Verified directly in `/app/applet` (`cargo test --all-targets && cargo build --bin pixelcircuit`):
+> **Note (2026-12-20):** After the presentation-only visual edits in `src/ui/*` and `src/render/{workspace_view,sprites}.rs`, `cargo test --all-targets` and `cargo build --bin pixelcircuit` **could not be re-run** in this container because `/root/.cargo/bin` returned `Permission denied` and `/usr/include/SDL2` was absent for `appuser`. The numbers below reflect the **prior** verified Update 4 baseline:
 
-- **Test Suite (`cargo test --all-targets`)**: **111 / 111 passing** (`0` failed, `0` ignored)
+- **Prior Test Suite (`cargo test --all-targets`, Update 4 baseline)**: **111 / 111 passing** (`0` failed, `0` ignored)
   - `src/main.rs`: 9 unit tests (UI / sketch editor / motor & potentiometer sprite mapping / potentiometer keyboard & mouse slider adjustment)
   - `tests/` (22 integration test suites, 102 integration tests):
     - `auto_ground_tests.rs` (3), `avr_atmega328p_tests.rs` (5), `breadboard_tests.rs` (4), `buck_lm2596_tests.rs` (4), `capacitor_esr_tests.rs` (7), `connectivity_tests.rs` (2), `dc_motor_tests.rs` (2), `dc_solver_tests.rs` (6), `fidelity_foundation_tests.rs` (5), `footprint_validation_tests.rs` (5), `geometry_tests.rs` (2), `linear_regulator_tests.rs` (5), `next_version_tests.rs` (5), `optics_motion_transformer_tests.rs` (3), `persistence_tests.rs` (6), `potentiometer_tests.rs` (3), `refinements_tests.rs` (3), `thermal_simulation_tests.rs` (7), `transistor_mosfet_tests.rs` (5), `uno_r3_cosim_tests.rs` (10), `upgrade_tests.rs` (8), `variants_tests.rs` (2)
-- **Binary Build (`cargo build --bin pixelcircuit`)**: **Compiles cleanly with 0 compiler warnings**.
+- **Prior Binary Build (`cargo build --bin pixelcircuit`, Update 4 baseline)**: **0 compiler warnings** (not re-verified after 2026-12-20 visual edits).
 - **Unverified Runtime Checks**:
-  - **Interactive SDL2 Window Rendering / Input**: Not interactively launched in a graphical X11/Wayland session in this headless container (**Unverified** live GUI visual pixel inspection beyond unit/integration tests).
+  - **2026-12-20 Visual Overhaul Compilation & Live SDL2 Rendering**: Must be built and visually checked via `cargo test --all-targets && cargo build --bin pixelcircuit && cargo run --bin pixelcircuit` in an environment with Rust/Cargo, SDL2/SDL2_ttf dev libraries, and a display.
   - **External AVR Compilation (`arduino-cli` / `avr-gcc`)**: External `.ino`/`.cpp` invocation in `src/sim/mcu_toolchain.rs` remains **Unverified** unless `arduino-cli` / `avr-gcc` is installed on `PATH` (HEX/ELF loading and `AvrAsm` tests are verified).
 
 ---

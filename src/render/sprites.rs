@@ -1140,10 +1140,10 @@ fn build_breadboard_sprite<'tex>(
         size.height as f32 - 0.55,
         0.0,
         9.0,
-        [236, 232, 222, 255],
-        [192, 187, 176, 255],
-        [164, 159, 148, 255],
-        [70, 75, 86, 255],
+        [226, 229, 232, 255],
+        [176, 182, 192, 255],
+        [146, 152, 164, 255],
+        [44, 54, 72, 255],
     );
 
     // Subtle recessed center DIP channels (one per terminal bank)
@@ -1158,10 +1158,10 @@ fn build_breadboard_sprite<'tex>(
             ty1 as f32 + 0.4,
             7.5,
             9.1,
-            [186, 181, 171, 255],
-            [148, 143, 134, 255],
-            [134, 129, 121, 255],
-            [126, 122, 114, 255],
+            [176, 181, 190, 255],
+            [138, 144, 154, 255],
+            [124, 130, 140, 255],
+            [110, 118, 130, 255],
         );
     }
 
@@ -1178,10 +1178,10 @@ fn build_breadboard_sprite<'tex>(
                 tab_y + 0.4,
                 1.0,
                 7.2,
-                [214, 209, 198, 255],
-                [172, 167, 156, 255],
-                [146, 141, 131, 255],
-                [72, 76, 86, 255],
+                [202, 207, 214, 255],
+                [158, 164, 174, 255],
+                [132, 138, 150, 255],
+                [48, 58, 76, 255],
             );
         }
     }
@@ -1194,8 +1194,8 @@ fn build_breadboard_sprite<'tex>(
         pb.thick_line(p0.0, p0.1, p1.0, p1.1, col);
     };
 
-    let red_line = [214, 62, 62, 225];
-    let blue_line = [54, 124, 224, 225];
+    let red_line = [226, 66, 76, 235];
+    let blue_line = [46, 134, 238, 235];
     for seg in &layout.rail_stripes {
         let col = match seg.polarity {
             RailPolarity::Positive => red_line,
@@ -1213,19 +1213,19 @@ fn build_breadboard_sprite<'tex>(
             (hx + 5, hy),
             (hx, hy + 3),
             (hx - 5, hy),
-            [142, 138, 130, 255],
+            [132, 138, 148, 255],
         );
         pb.fill_quad(
             (hx, hy - 2),
             (hx + 3, hy),
             (hx, hy + 2),
             (hx - 3, hy),
-            [24, 27, 34, 255],
+            [18, 23, 33, 255],
         );
         let contact_col = match hole.rail_polarity {
-            Some(RailPolarity::Positive) => [176, 120, 120, 220],
-            Some(RailPolarity::Negative) => [115, 138, 178, 220],
-            None => [124, 132, 144, 200],
+            Some(RailPolarity::Positive) => [186, 118, 124, 225],
+            Some(RailPolarity::Negative) => [108, 142, 192, 225],
+            None => [120, 132, 148, 210],
         };
         pb.blend_px(hx, hy, contact_col);
     }

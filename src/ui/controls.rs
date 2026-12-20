@@ -1,10 +1,11 @@
+use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::render::WindowCanvas;
 
 use crate::app::state::WidgetId;
 use crate::ui::hit_map::{HitMap, WidgetAction};
 use crate::ui::theme::{
-    self, ACCENT_BLUE, ACCENT_CYAN, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, TEXT_PRIMARY,
+    self, ACCENT_CYAN, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +142,32 @@ pub fn render_horizontal_slider(
     action: WidgetAction,
     hit_map: &mut HitMap,
 ) -> Result<(), String> {
-    let track_h = 6u32;
+    render_horizontal_slider_accent(
+        canvas,
+        hit_rect,
+        frac,
+        hovered,
+        active,
+        ACCENT_CYAN,
+        widget_id,
+        action,
+        hit_map,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_horizontal_slider_accent(
+    canvas: &mut WindowCanvas,
+    hit_rect: Rect,
+    frac: f32,
+    hovered: bool,
+    active: bool,
+    accent: Color,
+    widget_id: WidgetId,
+    action: WidgetAction,
+    hit_map: &mut HitMap,
+) -> Result<(), String> {
+    let track_h = 4u32;
     let track_y = hit_rect.y() + (hit_rect.height() as i32 - track_h as i32) / 2;
     let track_r = Rect::new(hit_rect.x(), track_y, hit_rect.width().max(12), track_h);
     theme::draw_panel_frame(canvas, track_r, BG_INPUT, BORDER_SUBTLE)?;
@@ -149,29 +175,52 @@ pub fn render_horizontal_slider(
     let f = frac.clamp(0.0, 1.0);
     let fill_w = ((track_r.width() as f32) * f).round() as u32;
     if fill_w > 0 {
+        let fill_col = if active {
+            Color::RGB(
+                accent.r.saturating_add(30),
+                accent.g.saturating_add(30),
+                accent.b.saturating_add(30),
+            )
+        } else {
+            accent
+        };
         theme::fill_rect_color(
             canvas,
             Rect::new(track_r.x(), track_r.y(), fill_w, track_r.height()),
-            if active { ACCENT_CYAN } else { ACCENT_BLUE },
+            fill_col,
         )?;
     }
 
-    let knob_w = 8i32;
-    let knob_h = hit_rect.height().clamp(12, 16);
+    let knob_w = 10i32;
+    let knob_h = hit_rect.height().clamp(12, 14);
     let knob_x = track_r.x()
         + ((track_r.width() as i32 - knob_w).max(0) as f32 * f).round() as i32;
     let knob_y = hit_rect.y() + (hit_rect.height() as i32 - knob_h as i32) / 2;
     let knob_r = Rect::new(knob_x, knob_y, knob_w as u32, knob_h);
+    let knob_fill = if hovered || active {
+        accent
+    } else {
+        Color::RGBA(
+            (accent.r as u16 + 70).min(255) as u8,
+            (accent.g as u16 + 70).min(255) as u8,
+            (accent.b as u16 + 70).min(255) as u8,
+            255,
+        )
+    };
     theme::draw_panel_frame(
         canvas,
         knob_r,
-        if hovered || active {
-            ACCENT_CYAN
-        } else {
-            TEXT_PRIMARY
-        },
-        BORDER_STRONG,
+        knob_fill,
+        if hovered || active { TEXT_PRIMARY } else { BORDER_STRONG },
     )?;
+    // Subtle inner highlight stripe for instrument-grade knob contrast.
+    if knob_h >= 6 {
+        canvas.set_draw_color(Color::RGBA(255, 255, 255, if active { 140 } else { 70 }));
+        canvas.draw_line(
+            (knob_r.x() + 2, knob_r.y() + 2),
+            (knob_r.x() + knob_w - 3, knob_r.y() + 2),
+        )?;
+    }
 
     hit_map.push(hit_rect, widget_id, action);
     Ok(())

@@ -20,6 +20,33 @@ Record every substantive change under `[Unreleased]` (or a new version heading w
 
 ---
 
+## [Unreleased] — 2026-12-20 (Visual Improvement Only — Dark EDA Workbench Theme)
+
+### Changed
+- **Deep-Navy EDA Theme & Reusable Presentation Helpers (`src/ui/theme.rs`, `src/ui/controls.rs`)**:
+  - Updated palette tokens to a deep-navy EDA workbench theme (`BG_CANVAS #0D111B`, `BG_PANEL #111827`, `BG_PANEL_HEADER #0D1422`, `BG_SURFACE #161F31`, `BG_INPUT #0B101A`, `BORDER_SUBTLE #263244`, `ACCENT_CYAN #00C8E8`, `ACCENT_BLUE #398BFF`, `ACCENT_GREEN #00C98D`, `ACCENT_RED #FF5058`, `TEXT_PRIMARY #DCE5F2`, `TEXT_SECONDARY #8796AA`, `TEXT_MUTED #5B6B82`).
+  - Added presentation-only helpers `draw_soft_shadow`, `draw_group_well`, `draw_section_rule`, and `draw_accent_button` plus subtle top/bottom control bevels.
+  - Refined slider visuals (`4px` recessed track, brighter active fill, highlight-striped thumb) and added `render_horizontal_slider_accent` while keeping `render_horizontal_slider` signature unchanged.
+- **Toolbar, Title Bar, Status Bar & Library (`src/ui/toolbar.rs`, `src/ui/status_bar.rs`, `src/ui/library_panel.rs`)**:
+  - Grouped workspace tool buttons and wire-color swatches inside subtle recessed wells; added cyan active tool underline, framed wire swatches, green-accented Run button, emerald/amber project-dirty dot, and layered dropdown shadow.
+  - Added a subtle halo around the status-bar indicator dot.
+  - Polished the component library with a header part-count badge, category bottom rules and pill counts, cyan active/selected row left strips, and framed icon previews while preserving exact `library_list_rect` / `library_content_height` / scrollbar geometry invariants.
+- **Workspace Canvas & Breadboard Contrast (`src/render/workspace_view.rs`, `src/render/sprites.rs`)**:
+  - Tuned breadboard molded ABS shading and rail stripe colors for sharper contrast against the deep-navy isometric canvas without altering any hole or footprint coordinates.
+  - Added subtle breadboard designator badge pills, top-left wire specular highlights, layered LED ambient glow pools, soft outer halos on isometric selection outlines, layered shadows on stress/pin tooltips, and glass-like top-left HUD / bottom-right hint pills.
+- **Bench PSU, Inspector, Bottom Panel & Floating Overlays (`src/ui/bench_psu_dock.rs`, `src/ui/inspector_panel.rs`, `src/ui/bottom_panel.rs`, `src/ui/multimeter_window.rs`, `src/ui/explanation_window.rs`)**:
+  - Restyled the floating Bench PSU card with a 3-column recessed LCD well (`OUT V` | `OUT I` | `POWER`), tinted `CV`/`CC LIMIT` badge, green-accented `ON`/`OFF` toggle, cyan voltage slider, and green/amber current-limit slider while preserving all `HitMap` actions and live solver values.
+  - Added left cyan stripe on Inspector identity card, accented `Explain` and `Del` buttons, underlined `Parameters` | `Pinout` tabs, and recessed damage gauge track.
+  - Converted Bottom Panel tabs to underlined style, added recessed value wells on `Measurements` cards, deep-navy oscilloscope screen with phosphor-style double-pass trace glow, and dark sketch editor backdrop with line-number gutter.
+  - Added layered drop shadows and top cyan accent rules to floating Multimeter and Explanation windows.
+- **Zero Functional Changes**: `src/core/`, `src/sim/`, `src/app/`, `src/main.rs`, and `tests/` were not modified.
+
+### Verification
+- **Static delimiter check**: All 12 modified `.rs` files passed balanced `{}`, `()`, and `[]` verification via Python scan.
+- **Cargo build/test NOT executed**: In this container environment, `rustc`/`cargo` and `SDL2` dev headers are inaccessible to `appuser` (`Permission denied` on `/root/.cargo/bin`, missing `/usr/include/SDL2`). Do not treat this pass as compiled/tested until `cargo test --all-targets && cargo build --bin pixelcircuit` is run in a Rust/SDL2-capable environment.
+
+---
+
 ## [Unreleased] — 2026-12-14 (Update 4: Complete Transistor & MOSFET Family Correction)
 
 ### Added / Changed / Fixed
